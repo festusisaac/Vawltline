@@ -7,18 +7,17 @@
 use aiken/collection/dict
 use aiken/collection/list
 use aiken/crypto.{ScriptHash, blake2b_256}
-use aiken/interval.{Finite}
 use aiken/primitive/bytearray
 use cardano/address.{Script}
 use cardano/assets.{AssetName, PolicyId}
-use cardano/transaction.{
-  InlineDatum, Input, Output, OutputReference, Transaction, ValidityRange,
-}
+use cardano/transaction.{InlineDatum, Output, OutputReference, Transaction}
 use vawltline/math
+use vawltline/oracle
 use vawltline/types.{
-  LiquidateBreach, OracleDatum, Payout, SettleExpired, Trade, VaultAction,
-  VaultConfig, VaultDatum,
+  LiquidateBreach, Payout, SettleExpired, Trade, VaultAction, VaultConfig,
+  VaultDatum,
 }
+use vawltline/utils.{finite_bounds, holds_only, is_at_script}
 
 /// Minimum lovelace a vault UTxO must keep after a trade.
 pub const min_vault_lovelace: Int = 2_000_000
@@ -36,60 +35,8 @@ pub fn vault_token_name(seed: OutputReference) -> AssetName {
 
 // ------------------------------- HELPERS -------------------------------------
 
-fn is_at_script(output: Output, script: ScriptHash) -> Bool {
-  output.address.payment_credential == Script(script)
-}
-
 fn tusd_of(cfg: VaultConfig, output: Output) -> Int {
   assets.quantity_of(output.value, cfg.tusd_policy, cfg.tusd_name)
-}
-
-/// Finite lower and upper bounds of a validity range; fails if either is open.
-fn finite_bounds(range: ValidityRange) -> (Int, Int) {
-  expect Finite(lower) = range.lower_bound.bound_type
-  expect Finite(upper) = range.upper_bound.bound_type
-  (lower, upper)
-}
-
-/// The genuine oracle's datum, read from a reference input, provided it is
-/// fresh relative to `upper` (the validity range's upper bound).
-fn read_oracle(
-  cfg: VaultConfig,
-  reference_inputs: List<Input>,
-  upper: Int,
-) -> OracleDatum {
-  // A4: only a reference input holding the genuine oracle NFT (a script
-  // parameter) counts as the oracle.
-  expect Some(oracle_input) = list.find(
-    reference_inputs,
-    fn(input) {
-      assets.quantity_of(input.output.value, cfg.oracle_policy, cfg.oracle_name) == 1
-    },
-  )
-  expect InlineDatum(raw) = oracle_input.output.datum
-  expect oracle: OracleDatum = raw
-  expect oracle.price_num > 0 && oracle.price_den > 0
-  // A6: the price was set no later than the end of the validity range, and
-  // is at most `max_oracle_age_ms` old at that point.
-  expect oracle.updated_at <= upper
-  expect upper - oracle.updated_at <= cfg.max_oracle_age_ms
-  oracle
-}
-
-/// Every asset in `output` is ADA, tUSD, or this vault's NFT.
-fn holds_only_vault_assets(
-  cfg: VaultConfig,
-  output: Output,
-  own_policy: PolicyId,
-  vault_name: AssetName,
-) -> Bool {
-  list.all(
-    assets.flatten(output.value),
-    fn(entry) {
-      let (policy, name, _) = entry
-      policy == assets.ada_policy_id || policy == cfg.tusd_policy && name == cfg.tusd_name || policy == own_policy && name == vault_name
-    },
-  )
 }
 
 // ----------------------------- MINT: CREATE ----------------------------------
@@ -233,7 +180,13 @@ pub fn validate_trade(
   expect upper <= datum.expiry
 
   // A4, A6: genuine, fresh oracle price.
-  let oracle = read_oracle(cfg, reference_inputs, upper)
+  let price = oracle.read_fresh(
+    reference_inputs,
+    cfg.oracle_policy,
+    cfg.oracle_name,
+    cfg.max_oracle_age_ms,
+    upper,
+  )
 
   // A7: the genuine pool is spent in this transaction.
   expect
@@ -262,7 +215,11 @@ pub fn validate_trade(
   expect assets.quantity_of(vault_output.value, own_hash, datum.vault_name) == 1
 
   // A12: nothing but ADA, tUSD and the vault NFT.
-  expect holds_only_vault_assets(cfg, vault_output, own_hash, datum.vault_name)
+  expect
+    holds_only(
+      vault_output,
+      [(cfg.tusd_policy, cfg.tusd_name), (own_hash, datum.vault_name)],
+    )
 
   let in_ada = assets.lovelace_of(own_output.value)
   let in_tusd = tusd_of(cfg, own_output)
@@ -275,19 +232,19 @@ pub fn validate_trade(
   // trader could move ADA to their own wallet and still pass the floor check.
   // The pool takes no fee, so the tolerance is zero.
   expect
-    math.gross_value(out_ada, out_tusd, oracle.price_num, oracle.price_den) >= math.gross_value(
+    math.gross_value(out_ada, out_tusd, price.price_num, price.price_den) >= math.gross_value(
       in_ada,
       in_tusd,
-      oracle.price_num,
-      oracle.price_den,
+      price.price_num,
+      price.price_den,
     )
 
   // A3: equity after the trade stays at or above the floor.
   let equity_after = math.equity(
     out_ada,
     out_tusd,
-    oracle.price_num,
-    oracle.price_den,
+    price.price_num,
+    price.price_den,
     cfg.haircut_bps,
   )
   expect equity_after >= datum.min_equity
@@ -296,8 +253,8 @@ pub fn validate_trade(
   let equity_before = math.equity(
     in_ada,
     in_tusd,
-    oracle.price_num,
-    oracle.price_den,
+    price.price_num,
+    price.price_den,
     cfg.haircut_bps,
   )
   equity_before >= datum.restricted_equity || out_tusd <= in_tusd

@@ -75,5 +75,6 @@ To target a different network, edit that one line to `preview`, `preprod`, or `m
 | [MeshJS](https://meshjs.dev) | Off-chain transaction building | `off-chain/package.json` |
 | [Yaci DevKit](https://devkit.yaci.xyz) | Local devnet for end-to-end tests | `devnet/` |
 
-New work for Vawltline: everything under `on-chain/lib/vawltline/`,
-`on-chain/validators/vault.ak` and `spec/vault.md`.
+New work for Vawltline: everything under `on-chain/lib/vawltline/`, the
+`vault`, `oracle`, `pool` and `tusd` validators in `on-chain/validators/`, and
+`spec/vault.md`.

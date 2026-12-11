@@ -86,3 +86,41 @@ pub type OracleDatum {
   /// When the price was set (POSIX ms).
   updated_at: Int,
 }
+
+/// Parameters of the oracle script.
+pub type OracleConfig {
+  /// The only key that may create or update the oracle.
+  operator: VerificationKeyHash,
+  /// Spent when the oracle NFT is minted, so it can be minted only once.
+  seed: OutputReference,
+}
+
+/// Spend redeemer of the oracle.
+pub type OracleAction {
+  /// The operator sets a new price.
+  Update
+}
+
+/// Parameters of the swap pool script.
+pub type PoolConfig {
+  /// Adds and removes liquidity; creates the pool.
+  operator: VerificationKeyHash,
+  /// Spent when the pool NFT is minted, so it can be minted only once.
+  seed: OutputReference,
+  /// The genuine oracle NFT.
+  oracle_policy: PolicyId,
+  oracle_name: AssetName,
+  /// tUSD, the only non-ADA asset the pool trades.
+  tusd_policy: PolicyId,
+  tusd_name: AssetName,
+  /// How old (ms) the oracle price may be at the validity upper bound.
+  max_oracle_age_ms: Int,
+}
+
+/// Spend redeemer of the swap pool.
+pub type PoolAction {
+  /// Anyone swaps ADA and tUSD with the pool at the oracle price.
+  Swap
+  /// The operator adds or removes liquidity.
+  ManageLiquidity
+}

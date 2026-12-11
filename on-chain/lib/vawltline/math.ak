@@ -103,3 +103,24 @@ test trader_share_rounds_down() {
 test trader_share_full_split() {
   trader_share(1_234_567, bps_denominator) == 1_234_567
 }
+
+/// Exact value of `ada` lovelace and `q` tUSD at the oracle price, scaled by
+/// `price_den` so no division (and no rounding) is needed:
+/// `ada * price_den + q * price_num`. Comparing two scaled values compares
+/// the exact values, so the pool never loses even a fraction of a lovelace.
+pub fn scaled_value(ada: Int, q: Int, price_num: Int, price_den: Int) -> Int {
+  ada * price_den + q * price_num
+}
+
+test scaled_value_exact() {
+  // 10 lovelace + 7 units at 1/3 lovelace = 37/3 lovelace.
+  scaled_value(10, 7, 1, 3) == 37
+}
+
+test scaled_value_sees_fractions() {
+  // Selling 2 units (2/3 lovelace) for 1 lovelace loses 1/3 lovelace: gross
+  // value rounds it away, scaled value does not.
+  let before = scaled_value(100, 1, 1, 3)
+  let after = scaled_value(99, 3, 1, 3)
+  gross_value(99, 3, 1, 3) >= gross_value(100, 1, 1, 3) && after < before
+}

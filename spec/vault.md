@@ -1,9 +1,9 @@
 # Vawltline vault
 
-> Status: `CreateVault`, `BurnVault` and `Trade` are implemented and tested.
-> `Payout`, `LiquidateBreach` and `SettleExpired` are specified here and
-> currently rejected by the validator; they come next, together with the
-> oracle, swap pool and tUSD scripts.
+> Status: the vault's `CreateVault`, `BurnVault` and `Trade`, the oracle, the
+> swap pool and tUSD are implemented and tested. The vault's `Payout`,
+> `LiquidateBreach` and `SettleExpired` are specified here and currently
+> rejected by the validator; they come next.
 
 ## Overview
 
@@ -145,6 +145,57 @@ through a spend the vault approves.
 
 There is no funder redeemer.
 
+## Validator: `oracle` (spend + mint)
+
+A mock price feed run by the deployer. Parameters (`OracleConfig`):
+`operator` (key hash), `seed` (output reference). The NFT policy is the
+script hash; the NFT is named `ORACLE`.
+
+- **Mint** (one-shot): signed by `operator`; `seed` is spent; exactly one
+  `ORACLE` token is minted (burning is impossible); exactly one output at the
+  oracle script, holding the NFT and only ADA besides, with an inline
+  `OracleDatum` where `price_num > 0`, `price_den > 0` and
+  `lower <= updated_at <= upper` (finite validity range); no reference
+  script.
+- **Spend `Update`**: signed by `operator`; the only oracle-script input and
+  it holds the NFT; exactly one output at the oracle script, at the same full
+  address, meeting the same rules as at mint.
+
+Readers (vault and pool) accept a price only from a reference input holding
+the NFT, with `updated_at <= upper` and `upper - updated_at <= max age`, where
+`upper` is the reader's validity upper bound. As a transaction is validated no
+later than `upper`, the price is at most that old when used.
+
+## Validator: `tusd` (mint)
+
+A test stablecoin, clearly not a real asset. Parameter: `admin` (key hash,
+the pool operator). Minting or burning needs `admin`'s signature, and every
+token of the policy in the transaction is named `tUSD`.
+
+## Validator: `pool` (spend + mint)
+
+The swap booth the trader trades with. Parameters (`PoolConfig`):
+`operator`, `seed`, `oracle_policy`, `oracle_name`, `tusd_policy`,
+`tusd_name`, `max_oracle_age_ms`. The NFT policy is the script hash; the NFT
+is named `POOL`. The operator funds the pool and can add or remove liquidity.
+
+- **Mint** (one-shot): signed by `operator`; `seed` is spent; exactly one
+  `POOL` token; exactly one output at the pool script holding the NFT, only
+  ADA, tUSD and the NFT, an inline datum, no reference script.
+- **Spend, every redeemer**: the only pool-script input and it holds the NFT;
+  exactly one pool-script output, same full address, same datum, holding the
+  NFT, only ADA, tUSD and the NFT, inline datum, no reference script.
+- **Spend `Swap`** (anyone): genuine, fresh oracle (finite validity range);
+  the pool's exact value at the oracle price does not decrease:
+  `ada_out * price_den + tusd_out * price_num >= ada_in * price_den + tusd_in * price_num`.
+  The comparison has no division, so any rounding is in the pool's favour.
+  The pool takes no fee.
+- **Spend `ManageLiquidity`**: signed by `operator`.
+
+Because the vault uses rounded-down gross values and the pool exact ones, a
+vault trade passes both when the tUSD amount times `price_num` is a multiple
+of `price_den`; off-chain code picks such amounts.
+
 ## Linear Vesting (contracts-library)
 
 The trader's payout is locked with the unmodified Linear Vesting validator of
@@ -186,5 +237,8 @@ the package's own `VestingDatum` type.
 ## Trust assumptions
 
 - The oracle is a mock operated by the deployer (production: Charli3 or
-  Orcfax). The vault enforces only what it can verify against that price.
+  Orcfax). The operator can set any price, and could stop updating it (then
+  trades and liquidations wait for a fresh price). The vault enforces only
+  what it can verify against that price.
+- tUSD is a test token minted by the pool operator; it has no backing.
 - Liquidation, payout and settlement need someone to submit a transaction.
