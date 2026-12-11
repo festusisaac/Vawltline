@@ -7,10 +7,12 @@
 use aiken/collection/dict
 use aiken/collection/list
 use aiken/crypto.{ScriptHash, blake2b_256}
+use aiken/interval.{Finite}
 use aiken/primitive/bytearray
-use cardano/address.{Script}
+use cardano/address.{Address, Script, VerificationKey}
 use cardano/assets.{AssetName, PolicyId}
 use cardano/transaction.{InlineDatum, Output, OutputReference, Transaction}
+use contracts_library/vesting/types.{VestedAsset, VestingDatum} as vesting_types
 use vawltline/math
 use vawltline/oracle
 use vawltline/types.{
@@ -37,6 +39,26 @@ pub fn vault_token_name(seed: OutputReference) -> AssetName {
 
 fn tusd_of(cfg: VaultConfig, output: Output) -> Int {
   assets.quantity_of(output.value, cfg.tusd_policy, cfg.tusd_name)
+}
+
+/// Total quantity of an asset paid to `address` across all outputs.
+fn paid_to(
+  outputs: List<Output>,
+  address: Address,
+  policy: PolicyId,
+  name: AssetName,
+) -> Int {
+  list.foldl(
+    outputs,
+    0,
+    fn(output, total) {
+      if output.address == address {
+        total + assets.quantity_of(output.value, policy, name)
+      } else {
+        total
+      }
+    },
+  )
 }
 
 // ----------------------------- MINT: CREATE ----------------------------------
@@ -141,10 +163,10 @@ pub fn validate_spend(
 
   when action is {
     Trade -> validate_trade(cfg, datum, own_hash, own_output, tx)
-    // Payout, LiquidateBreach and SettleExpired come in the next step.
-    Payout -> fail @"Payout not implemented yet"
-    LiquidateBreach -> fail @"LiquidateBreach not implemented yet"
-    SettleExpired -> fail @"SettleExpired not implemented yet"
+    Payout -> validate_payout(cfg, datum, own_hash, own_output, tx)
+    LiquidateBreach ->
+      validate_liquidate(cfg, datum, own_hash, own_output, tx)
+    SettleExpired -> validate_settle(cfg, datum, own_hash, own_output, tx)
   }
 }
 
@@ -258,4 +280,165 @@ pub fn validate_trade(
     cfg.haircut_bps,
   )
   equity_before >= datum.restricted_equity || out_tusd <= in_tusd
+}
+
+// ------------------------------- CLOSING -------------------------------------
+
+/// Every closing redeemer: the vault NFT is burned and nothing goes back to
+/// the vault script.
+fn closes_vault(datum: VaultDatum, own_hash: ScriptHash, tx: Transaction) -> Bool {
+  // A8: exactly this vault's NFT is burned, once.
+  expect [Pair(burned_name, -1)] =
+    tx.mint |> assets.tokens(own_hash) |> dict.to_pairs()
+  expect burned_name == datum.vault_name
+  // A13: no continuing vault output.
+  list.all(tx.outputs, fn(output) { !is_at_script(output, own_hash) })
+}
+
+/// Everything in the vault, ADA and tUSD as they are, goes to the funder.
+fn returns_all_to_funder(
+  cfg: VaultConfig,
+  datum: VaultDatum,
+  own_output: Output,
+  tx: Transaction,
+) -> Bool {
+  let ada = assets.lovelace_of(own_output.value)
+  let tusd = tusd_of(cfg, own_output)
+  paid_to(tx.outputs, datum.funder, assets.ada_policy_id, assets.ada_asset_name) >= ada && paid_to(
+    tx.outputs,
+    datum.funder,
+    cfg.tusd_policy,
+    cfg.tusd_name,
+  ) >= tusd
+}
+
+/// The profit split of an ADA-only vault holding `ada` lovelace: the trader's
+/// share is locked in contracts-library Linear Vesting, the funder is paid
+/// the rest.
+fn pays_out_split(
+  cfg: VaultConfig,
+  datum: VaultDatum,
+  ada: Int,
+  tx: Transaction,
+) -> Bool {
+  // A15: the trader's share rounds down; the funder gets the remainder.
+  let share =
+    math.trader_share(ada - datum.initial_equity, datum.trader_split_bps)
+  let funder_amount = ada - share
+  let (lower, upper) = finite_bounds(tx.validity_range)
+
+  // A14: exactly one output to the vesting validator, at its plain script
+  // address (no stake credential).
+  expect [vesting_output] =
+    list.filter(
+      tx.outputs,
+      fn(output) { is_at_script(output, cfg.vesting_script_hash) },
+    )
+  expect
+    vesting_output.address == Address {
+      payment_credential: Script(cfg.vesting_script_hash),
+      stake_credential: None,
+    }
+  expect vesting_output.reference_script == None
+
+  // A14: the vesting datum is exactly the one the vault dictates: the trader
+  // is the beneficiary, the funder the locker, the share in lovelace, and the
+  // schedule starts inside the validity range.
+  expect InlineDatum(raw) = vesting_output.datum
+  expect vesting: VestingDatum = raw
+  let start = vesting.start_time
+  expect lower <= start && start <= upper
+  let end = start + datum.payout_vest_duration_ms
+  let expected: Data =
+    VestingDatum {
+      beneficiary: VerificationKey(datum.trader),
+      locker: datum.funder_credential,
+      vesting: [
+        VestedAsset {
+          policy: assets.ada_policy_id,
+          name: assets.ada_asset_name,
+          total: share,
+        },
+      ],
+      start_time: start,
+      end_time: end,
+      recovery_time: end + datum.payout_recovery_delay_ms,
+    }
+  expect raw == expected
+
+  // A14: the vesting output really holds the share, in ADA only.
+  expect assets.lovelace_of(vesting_output.value) >= share
+  expect holds_only(vesting_output, [])
+
+  // The funder receives the capital and their part of the profit.
+  paid_to(tx.outputs, datum.funder, assets.ada_policy_id, assets.ada_asset_name) >= funder_amount
+}
+
+/// `Payout` (anyone): the profit target is reached with an ADA-only vault.
+pub fn validate_payout(
+  cfg: VaultConfig,
+  datum: VaultDatum,
+  own_hash: ScriptHash,
+  own_output: Output,
+  tx: Transaction,
+) -> Bool {
+  // A10: no paper profits: the vault holds no tUSD.
+  expect tusd_of(cfg, own_output) == 0
+  let ada = assets.lovelace_of(own_output.value)
+  expect ada >= datum.target_equity
+  expect closes_vault(datum, own_hash, tx)
+  pays_out_split(cfg, datum, ada, tx)
+}
+
+/// `LiquidateBreach` (anyone): equity is below the floor at a genuine, fresh
+/// oracle price; everything goes to the funder.
+pub fn validate_liquidate(
+  cfg: VaultConfig,
+  datum: VaultDatum,
+  own_hash: ScriptHash,
+  own_output: Output,
+  tx: Transaction,
+) -> Bool {
+  // A4, A6, A11: genuine fresh price, and the vault really is in breach.
+  let (_, upper) = finite_bounds(tx.validity_range)
+  let price =
+    oracle.read_fresh(
+      tx.reference_inputs,
+      cfg.oracle_policy,
+      cfg.oracle_name,
+      cfg.max_oracle_age_ms,
+      upper,
+    )
+  let equity =
+    math.equity(
+      assets.lovelace_of(own_output.value),
+      tusd_of(cfg, own_output),
+      price.price_num,
+      price.price_den,
+      cfg.haircut_bps,
+    )
+  expect equity < datum.min_equity
+  expect closes_vault(datum, own_hash, tx)
+  returns_all_to_funder(cfg, datum, own_output, tx)
+}
+
+/// `SettleExpired` (anyone): after expiry, an ADA-only vault in profit is
+/// split as in `Payout`; any other vault goes back to the funder.
+pub fn validate_settle(
+  cfg: VaultConfig,
+  datum: VaultDatum,
+  own_hash: ScriptHash,
+  own_output: Output,
+  tx: Transaction,
+) -> Bool {
+  // The challenge is over for the whole validity range.
+  expect Finite(lower) = tx.validity_range.lower_bound.bound_type
+  expect lower > datum.expiry
+  expect closes_vault(datum, own_hash, tx)
+  let ada = assets.lovelace_of(own_output.value)
+  if tusd_of(cfg, own_output) == 0 && ada > datum.initial_equity {
+    pays_out_split(cfg, datum, ada, tx)
+  } else {
+    returns_all_to_funder(cfg, datum, own_output, tx)
+  }
 }

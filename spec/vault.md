@@ -1,9 +1,6 @@
 # Vawltline vault
 
-> Status: the vault's `CreateVault`, `BurnVault` and `Trade`, the oracle, the
-> swap pool and tUSD are implemented and tested. The vault's `Payout`,
-> `LiquidateBreach` and `SettleExpired` are specified here and currently
-> rejected by the validator; they come next.
+> Status: every validator and redeemer below is implemented and unit-tested.
 
 ## Overview
 
@@ -125,20 +122,24 @@ through a spend the vault approves.
 - Restricted mode: if `equity(in) < restricted_equity`, then
   `out_tusd <= in_tusd`.
 
-### Spend `Payout`, `LiquidateBreach`, `SettleExpired` (next)
+### Spend `Payout`, `LiquidateBreach`, `SettleExpired`
 
 - **Payout** (anyone): the vault holds no tUSD and `ada >= target_equity`.
   `profit = ada - initial_equity`, `trader_share = floor(profit * split / 10000)`,
-  `funder_amount = ada - trader_share`. One output to the vesting script with
+  `funder_amount = ada - trader_share`. Exactly one output to the vesting
+  script, at its plain script address (no stake credential), holding only
+  ADA, with
   inline datum `beneficiary = VerificationKey(trader)`,
   `locker = funder_credential`, `vesting = [("", "", trader_share)]`,
   `start_time` within the validity range,
   `end_time = start_time + payout_vest_duration_ms`,
   `recovery_time = end_time + payout_recovery_delay_ms`, holding at least
-  `trader_share` lovelace. An output to `funder` with at least
-  `funder_amount`. NFT burned; no vault output.
+  `trader_share` lovelace. The vesting datum must equal that datum exactly.
+  Outputs to `funder` total at least `funder_amount`. NFT burned; no vault
+  output.
 - **LiquidateBreach** (anyone): genuine fresh oracle, `equity(in) < min_equity`;
-  all vault ADA and tUSD go to `funder` as they are; NFT burned.
+  outputs to `funder` total at least all the vault's ADA and tUSD, as they
+  are; NFT burned; no vault output.
 - **SettleExpired** (anyone): validity lower bound `> expiry`. If the vault
   holds only ADA and `ada > initial_equity`, settle like `Payout`; otherwise
   everything goes to `funder`. NFT burned.
@@ -219,17 +220,17 @@ the package's own `VestingDatum` type.
 | A2 | Trader rewrites the datum | Datum identical, inline | tested |
 | A3 | Trade below the floor | `equity(out) >= min_equity` | tested |
 | A4 | Counterfeit oracle | Oracle NFT is a script parameter | tested |
-| A5 | Funder withdraws mid-challenge | No funder redeemer | by construction |
+| A5 | Funder withdraws mid-challenge | No funder redeemer | tested |
 | A6 | Stale oracle price | Freshness against the validity upper bound | tested |
 | A7 | Fake pool | Pool NFT is a script parameter | tested |
 | A8 | Fake vault / duplicate NFT | One-shot seed policy; input must hold the NFT | tested |
 | A9 | Double satisfaction across vaults | Exactly one vault input per transaction | tested |
-| A10 | Payout with paper profits | Payout requires zero tUSD | next |
-| A11 | Liquidate a healthy vault | `equity < min_equity` with a fresh genuine oracle | next |
+| A10 | Payout with paper profits | Payout requires zero tUSD | tested |
+| A11 | Liquidate a healthy vault | `equity < min_equity` with a fresh genuine oracle | tested |
 | A12 | Smuggle a foreign token into the vault | Only ADA, tUSD and the vault NFT | tested |
 | A13 | Two vault outputs from one input | Exactly one continuing output | tested |
-| A14 | Payout to the wrong beneficiary / short vesting | Exact vesting datum and amount | next |
-| A15 | Rounding exploit | Floor in the protocol's favour | tested (maths) |
+| A14 | Payout to the wrong beneficiary / short vesting | Exact vesting datum and amount | tested |
+| A15 | Rounding exploit | Floor in the protocol's favour; exact pool value | tested |
 | A16 | Trade after expiry | `upper <= expiry` | tested |
 | A17 | Wide validity range | `upper - lower <= max_validity_width_ms` | tested |
 | A18 | Buy tUSD while restricted | Restricted-mode rule | tested |

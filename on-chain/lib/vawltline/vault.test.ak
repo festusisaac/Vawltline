@@ -9,7 +9,11 @@ use cardano/transaction.{
   DatumHash, InlineDatum, Input, NoDatum, Output, OutputReference, Transaction,
   placeholder,
 }
-use vawltline/types.{OracleDatum, Payout, Trade, VaultConfig, VaultDatum}
+use contracts_library/vesting/types.{VestedAsset, VestingDatum} as vesting_types
+use vawltline/types.{
+  LiquidateBreach, OracleDatum, Payout, SettleExpired, Trade, VaultConfig,
+  VaultDatum,
+}
 use vawltline/vault.{
   validate_burn, validate_create, validate_spend, vault_token_name,
 }
@@ -916,8 +920,530 @@ test trade_fails_a18_restricted_buy() fail {
   )
 }
 
-// A5: the funder has no way out of a healthy vault; the other redeemers do not
-// exist yet and fail for now.
-test spend_fails_payout_not_implemented() fail {
-  validate_spend(cfg(), datum(), Payout, vault_ref(), good_buy_tx())
+// ------------------------------ CLOSING FIXTURES -----------------------------
+
+fn vesting_address() -> Address {
+  from_script(vesting_hash)
+}
+
+/// The vesting datum the vault requires for a trader `share`, starting at
+/// `start`.
+fn vesting_datum(share: Int, start: Int) -> VestingDatum {
+  let end = start + 300_000
+  VestingDatum {
+    beneficiary: address.VerificationKey(trader_key),
+    locker: address.VerificationKey(funder_key),
+    vesting: [VestedAsset { policy: "", name: "", total: share }],
+    start_time: start,
+    end_time: end,
+    recovery_time: end + 600_000,
+  }
+}
+
+fn vesting_output(d: VestingDatum, lovelace: Int) -> Output {
+  Output {
+    address: vesting_address(),
+    value: assets.from_lovelace(lovelace),
+    datum: InlineDatum(d),
+    reference_script: None,
+  }
+}
+
+fn burn_nft() -> Assets {
+  assets.from_asset(vault_hash, vault_name(), -1)
+}
+
+/// A closing transaction: spends the vault holding `in_value`, burns the NFT,
+/// creates `outputs`, valid for 5 minutes, genuine fresh oracle referenced.
+fn close_tx(in_value: Assets, outputs: List<Output>) -> Transaction {
+  Transaction {
+    ..placeholder,
+    inputs: [vault_input_with(datum(), in_value)],
+    reference_inputs: [oracle_input()],
+    outputs,
+    mint: burn_nft(),
+    validity_range: interval.between(lower, upper),
+  }
+}
+
+// ---------------------------------- PAYOUT -----------------------------------
+
+/// 11_000 ADA: profit 1_000 ADA, trader 800, funder 10_200.
+fn good_payout_tx() -> Transaction {
+  close_tx(
+    vault_value(11_000 * ada, 0),
+    [
+      vesting_output(vesting_datum(800 * ada, lower), 800 * ada),
+      wallet_output(funder_address(), assets.from_lovelace(10_200 * ada)),
+    ],
+  )
+}
+
+fn payout(tx: Transaction) -> Bool {
+  validate_spend(cfg(), datum(), Payout, vault_ref(), tx)
+}
+
+test payout_ok() {
+  payout(good_payout_tx())
+}
+
+test payout_ok_start_at_upper_bound() {
+  payout(
+    close_tx(
+      vault_value(11_000 * ada, 0),
+      [
+        vesting_output(vesting_datum(800 * ada, upper), 800 * ada),
+        wallet_output(funder_address(), assets.from_lovelace(10_200 * ada)),
+      ],
+    ),
+  )
+}
+
+// A15, pass side: profit 1_000.000007 ADA -> trader floor(800.0000056) =
+// 800.000005 ADA.
+test payout_ok_a15_share_rounds_down() {
+  payout(
+    close_tx(
+      vault_value(11_000 * ada + 7, 0),
+      [
+        vesting_output(vesting_datum(800 * ada + 5, lower), 800 * ada + 5),
+        wallet_output(funder_address(), assets.from_lovelace(10_200 * ada + 2)),
+      ],
+    ),
+  )
+}
+
+// A15: rounding the share up (in the trader's favour) is rejected.
+test payout_fails_a15_share_rounded_up() fail {
+  payout(
+    close_tx(
+      vault_value(11_000 * ada + 7, 0),
+      [
+        vesting_output(vesting_datum(800 * ada + 6, lower), 800 * ada + 6),
+        wallet_output(funder_address(), assets.from_lovelace(10_200 * ada + 1)),
+      ],
+    ),
+  )
+}
+
+// A10: paper profits: the vault still holds tUSD.
+test payout_fails_a10_holding_tusd() fail {
+  payout(
+    close_tx(
+      vault_value(11_000 * ada, 1),
+      [
+        vesting_output(vesting_datum(800 * ada, lower), 800 * ada),
+        wallet_output(
+          funder_address(),
+          assets.from_lovelace(10_200 * ada)
+            |> assets.add(tusd_policy, tusd_name, 1),
+        ),
+      ],
+    ),
+  )
+}
+
+test payout_fails_below_target() fail {
+  payout(
+    close_tx(
+      vault_value(10_999 * ada, 0),
+      [
+        vesting_output(vesting_datum(799_200_000, lower), 799_200_000),
+        wallet_output(funder_address(), assets.from_lovelace(10_200 * ada)),
+      ],
+    ),
+  )
+}
+
+// A14: the trader's share is locked for someone else.
+test payout_fails_a14_wrong_beneficiary() fail {
+  payout(
+    close_tx(
+      vault_value(11_000 * ada, 0),
+      [
+        vesting_output(
+          VestingDatum {
+            ..vesting_datum(800 * ada, lower),
+            beneficiary: address.VerificationKey(funder_key),
+          },
+          800 * ada,
+        ),
+        wallet_output(funder_address(), assets.from_lovelace(10_200 * ada)),
+      ],
+    ),
+  )
+}
+
+// A14: someone else can recover the payout.
+test payout_fails_a14_wrong_locker() fail {
+  payout(
+    close_tx(
+      vault_value(11_000 * ada, 0),
+      [
+        vesting_output(
+          VestingDatum {
+            ..vesting_datum(800 * ada, lower),
+            locker: address.VerificationKey(trader_key),
+          },
+          800 * ada,
+        ),
+        wallet_output(funder_address(), assets.from_lovelace(10_200 * ada)),
+      ],
+    ),
+  )
+}
+
+// A14: a shorter vesting period than the datum says.
+test payout_fails_a14_short_vesting() fail {
+  let d = vesting_datum(800 * ada, lower)
+  payout(
+    close_tx(
+      vault_value(11_000 * ada, 0),
+      [
+        vesting_output(
+          VestingDatum {
+            ..d,
+            end_time: d.start_time + 1,
+            recovery_time: d.start_time + 600_001,
+          },
+          800 * ada,
+        ),
+        wallet_output(funder_address(), assets.from_lovelace(10_200 * ada)),
+      ],
+    ),
+  )
+}
+
+// A14: an earlier recovery time (the funder could take the payout sooner).
+test payout_fails_a14_early_recovery() fail {
+  let d = vesting_datum(800 * ada, lower)
+  payout(
+    close_tx(
+      vault_value(11_000 * ada, 0),
+      [
+        vesting_output(VestingDatum { ..d, recovery_time: d.end_time + 1 }, 800 * ada),
+        wallet_output(funder_address(), assets.from_lovelace(10_200 * ada)),
+      ],
+    ),
+  )
+}
+
+// A14: a vesting start before the validity range (instantly vested).
+test payout_fails_a14_start_before_range() fail {
+  payout(
+    close_tx(
+      vault_value(11_000 * ada, 0),
+      [
+        vesting_output(vesting_datum(800 * ada, lower - 1), 800 * ada),
+        wallet_output(funder_address(), assets.from_lovelace(10_200 * ada)),
+      ],
+    ),
+  )
+}
+
+// A14: the datum states a smaller total than the share.
+test payout_fails_a14_smaller_total() fail {
+  payout(
+    close_tx(
+      vault_value(11_000 * ada, 0),
+      [
+        vesting_output(vesting_datum(700 * ada, lower), 800 * ada),
+        wallet_output(funder_address(), assets.from_lovelace(10_200 * ada)),
+      ],
+    ),
+  )
+}
+
+// A14: the output holds less than the share.
+test payout_fails_a14_underfunded_vesting() fail {
+  payout(
+    close_tx(
+      vault_value(11_000 * ada, 0),
+      [
+        vesting_output(vesting_datum(800 * ada, lower), 799 * ada),
+        wallet_output(funder_address(), assets.from_lovelace(10_201 * ada)),
+      ],
+    ),
+  )
+}
+
+// A14: the vesting output carries a stake credential.
+test payout_fails_a14_vesting_with_stake() fail {
+  payout(
+    close_tx(
+      vault_value(11_000 * ada, 0),
+      [
+        Output {
+          ..vesting_output(vesting_datum(800 * ada, lower), 800 * ada),
+          address: vesting_address() |> address.with_delegation_key(trader_key),
+        },
+        wallet_output(funder_address(), assets.from_lovelace(10_200 * ada)),
+      ],
+    ),
+  )
+}
+
+// A14: the share split over two vesting outputs.
+test payout_fails_a14_two_vesting_outputs() fail {
+  payout(
+    close_tx(
+      vault_value(11_000 * ada, 0),
+      [
+        vesting_output(vesting_datum(800 * ada, lower), 400 * ada),
+        vesting_output(vesting_datum(800 * ada, lower), 400 * ada),
+        wallet_output(funder_address(), assets.from_lovelace(10_200 * ada)),
+      ],
+    ),
+  )
+}
+
+test payout_fails_vesting_datum_hash() fail {
+  payout(
+    close_tx(
+      vault_value(11_000 * ada, 0),
+      [
+        Output {
+          ..vesting_output(vesting_datum(800 * ada, lower), 800 * ada),
+          datum: DatumHash(
+            #"9999999999999999999999999999999999999999999999999999999999999999",
+          ),
+        },
+        wallet_output(funder_address(), assets.from_lovelace(10_200 * ada)),
+      ],
+    ),
+  )
+}
+
+test payout_fails_funder_underpaid() fail {
+  payout(
+    close_tx(
+      vault_value(11_000 * ada, 0),
+      [
+        vesting_output(vesting_datum(800 * ada, lower), 800 * ada),
+        wallet_output(funder_address(), assets.from_lovelace(10_199 * ada)),
+        wallet_output(trader_address(), assets.from_lovelace(1 * ada)),
+      ],
+    ),
+  )
+}
+
+test payout_fails_nft_not_burned() fail {
+  payout(Transaction { ..good_payout_tx(), mint: assets.zero })
+}
+
+// A13: part of the vault stays at the script.
+test payout_fails_with_vault_output() fail {
+  payout(
+    Transaction {
+      ..good_payout_tx(),
+      outputs: [
+        vesting_output(vesting_datum(800 * ada, lower), 800 * ada),
+        wallet_output(funder_address(), assets.from_lovelace(10_200 * ada)),
+        vault_out(assets.from_lovelace(2 * ada)),
+      ],
+    },
+  )
+}
+
+// ------------------------------- LIQUIDATE -----------------------------------
+
+/// 5_100 ADA + 2_000_000_000 tUSD units: equity 5_100 + 3_800 = 8_900 ADA,
+/// below the 9_000 floor.
+fn breached() -> Assets {
+  vault_value(5_100 * ada, 2_000_000_000)
+}
+
+fn all_to_funder(lovelace: Int, tusd: Int) -> Output {
+  wallet_output(
+    funder_address(),
+    assets.from_lovelace(lovelace) |> assets.add(tusd_policy, tusd_name, tusd),
+  )
+}
+
+fn good_liquidate_tx() -> Transaction {
+  close_tx(breached(), [all_to_funder(5_100 * ada, 2_000_000_000)])
+}
+
+fn liquidate(tx: Transaction) -> Bool {
+  validate_spend(cfg(), datum(), LiquidateBreach, vault_ref(), tx)
+}
+
+test liquidate_ok() {
+  liquidate(good_liquidate_tx())
+}
+
+// A11: a healthy vault (equity 9_050) cannot be liquidated.
+test liquidate_fails_a11_healthy_vault() fail {
+  liquidate(
+    close_tx(
+      vault_value(8_100 * ada, 500_000_000),
+      [all_to_funder(8_100 * ada, 500_000_000)],
+    ),
+  )
+}
+
+// A11, boundary: equity exactly at the floor is healthy.
+test liquidate_fails_a11_at_floor() fail {
+  liquidate(close_tx(vault_value(9_000 * ada, 0), [all_to_funder(9_000 * ada, 0)]))
+}
+
+// A4: a counterfeit oracle with a crashed price.
+test liquidate_fails_a4_counterfeit_oracle() fail {
+  liquidate(
+    Transaction {
+      ..good_liquidate_tx(),
+      reference_inputs: [oracle_input_at(other_policy, 999_000)],
+    },
+  )
+}
+
+// A6: a stale oracle.
+test liquidate_fails_a6_stale_oracle() fail {
+  liquidate(
+    Transaction {
+      ..good_liquidate_tx(),
+      reference_inputs: [oracle_input_at(oracle_policy, upper - 600_001)],
+    },
+  )
+}
+
+test liquidate_fails_funder_short_ada() fail {
+  liquidate(
+    close_tx(
+      breached(),
+      [
+        all_to_funder(5_099 * ada, 2_000_000_000),
+        wallet_output(trader_address(), assets.from_lovelace(1 * ada)),
+      ],
+    ),
+  )
+}
+
+test liquidate_fails_funder_short_tusd() fail {
+  liquidate(
+    close_tx(
+      breached(),
+      [
+        all_to_funder(5_100 * ada, 1_999_999_999),
+        wallet_output(
+          trader_address(),
+          assets.from_lovelace(2 * ada) |> assets.add(tusd_policy, tusd_name, 1),
+        ),
+      ],
+    ),
+  )
+}
+
+test liquidate_fails_nft_not_burned() fail {
+  liquidate(Transaction { ..good_liquidate_tx(), mint: assets.zero })
+}
+
+// ------------------------------- SETTLE --------------------------------------
+
+/// A datum that expired before the test validity range.
+fn expired() -> VaultDatum {
+  VaultDatum { ..datum(), expiry: lower - 1 }
+}
+
+fn settle_tx(in_value: Assets, outputs: List<Output>) -> Transaction {
+  Transaction {
+    ..close_tx(in_value, outputs),
+    inputs: [vault_input_with(expired(), in_value)],
+    reference_inputs: [],
+  }
+}
+
+fn settle(tx: Transaction) -> Bool {
+  validate_spend(cfg(), expired(), SettleExpired, vault_ref(), tx)
+}
+
+// A loss with tUSD left: everything goes to the funder; no oracle needed.
+test settle_ok_returns_all_to_funder() {
+  settle(
+    settle_tx(
+      vault_value(9_500 * ada, 100_000_000),
+      [all_to_funder(9_500 * ada, 100_000_000)],
+    ),
+  )
+}
+
+// Profit below target, ADA only: split as in Payout (profit 500 ADA, trader
+// 400).
+test settle_ok_splits_profit() {
+  settle(
+    settle_tx(
+      vault_value(10_500 * ada, 0),
+      [
+        vesting_output(vesting_datum(400 * ada, lower), 400 * ada),
+        wallet_output(funder_address(), assets.from_lovelace(10_100 * ada)),
+      ],
+    ),
+  )
+}
+
+// A profitable ADA-only vault must pay the trader: all to the funder fails.
+test settle_fails_profit_all_to_funder() fail {
+  settle(
+    settle_tx(vault_value(10_500 * ada, 0), [all_to_funder(10_500 * ada, 0)]),
+  )
+}
+
+// A16: not yet expired: the lower bound equals the expiry.
+test settle_fails_before_expiry() fail {
+  let d = VaultDatum { ..datum(), expiry: lower }
+  validate_spend(
+    cfg(),
+    d,
+    SettleExpired,
+    vault_ref(),
+    Transaction {
+      ..settle_tx(vault_value(9_500 * ada, 0), [all_to_funder(9_500 * ada, 0)]),
+      inputs: [vault_input_with(d, vault_value(9_500 * ada, 0))],
+    },
+  )
+}
+
+test settle_fails_without_lower_bound() fail {
+  settle(
+    Transaction {
+      ..settle_tx(vault_value(9_500 * ada, 0), [all_to_funder(9_500 * ada, 0)]),
+      validity_range: interval.before(upper),
+    },
+  )
+}
+
+test settle_fails_funder_short() fail {
+  settle(
+    settle_tx(
+      vault_value(9_500 * ada, 100_000_000),
+      [all_to_funder(9_500 * ada, 99_999_999)],
+    ),
+  )
+}
+
+test settle_fails_nft_not_burned() fail {
+  settle(
+    Transaction {
+      ..settle_tx(vault_value(9_500 * ada, 0), [all_to_funder(9_500 * ada, 0)]),
+      mint: assets.zero,
+    },
+  )
+}
+
+// A5: there is no funder redeemer. A funder trying to "trade" the capital out
+// of a healthy vault fails: they cannot sign as the trader.
+test spend_fails_a5_funder_withdraws() fail {
+  validate_spend(
+    cfg(),
+    datum(),
+    Trade,
+    vault_ref(),
+    Transaction {
+      ..trade_tx(
+        vault_value(10_000 * ada, 0),
+        [wallet_output(funder_address(), vault_value(10_000 * ada, 0))],
+      ),
+      extra_signatories: [funder_key],
+    },
+  )
 }
