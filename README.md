@@ -64,3 +64,16 @@ The active network is controlled by a single variable — `CARDANO_NETWORK` in [
 CARDANO_NETWORK=preview
 ```
 To target a different network, edit that one line to `preview`, `preprod`, or `mainnet` and re-run your component's `just` task. Public networks also require a [Demeter](https://demeter.run) API key for that network (`DEMETER_API_KEY`) — set it alongside `CARDANO_NETWORK` in `.env`.
+
+## Third-party components
+
+| Component | Used for | Source |
+|-----------|----------|--------|
+| [cardano-init](https://github.com/input-output-hk/cardano-init) | Project scaffold (Justfiles, devnet scripts, gift-card example) | First commit of this repository |
+| [contracts-library](https://github.com/input-output-hk/contracts-library) — Aiken package `input-output-hk/contracts-library-aiken` v0.2.0 | Linear Vesting types (`VestingDatum`, `VestedAsset`) for trader payouts; the vesting validator is used unmodified | `on-chain/aiken.toml` |
+| [Aiken stdlib](https://github.com/aiken-lang/stdlib) v4.0.0 | Standard library | `on-chain/aiken.toml` |
+| [MeshJS](https://meshjs.dev) | Off-chain transaction building | `off-chain/package.json` |
+| [Yaci DevKit](https://devkit.yaci.xyz) | Local devnet for end-to-end tests | `devnet/` |
+
+New work for Vawltline: everything under `on-chain/lib/vawltline/`,
+`on-chain/validators/vault.ak` and `spec/vault.md`.

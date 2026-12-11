@@ -16,3 +16,11 @@ version = "v4.0.0"
 source = "github"
 
 [config]
+
+# contracts-library (IOG): standard Linear Vesting types and logic. Vawltline
+# builds the vesting datum for a trader payout with these types, so it always
+# matches the deployed vesting validator. https://github.com/input-output-hk/contracts-library-aiken
+[[dependencies]]
+name = "input-output-hk/contracts-library-aiken"
+version = "v0.2.0"
+source = "github"
