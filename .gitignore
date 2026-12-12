@@ -32,3 +32,7 @@ blueprint/plutus.json
 devnet/.yaci-devnet.log
 devnet/logs/
 devnet/yaci-cli.history
+
+# Backend database (local state; the chain is the source of truth)
+backend/vawltline.db
+backend/vawltline.db-*

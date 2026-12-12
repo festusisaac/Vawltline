@@ -1,0 +1,18 @@
+# backend — Vawltline API (Hono + SQLite): marketplace, applications, alerts,
+# settings, the browser's chain proxy and the vault indexer.
+
+_install:
+    @if [ ! -d node_modules ] || [ package.json -nt node_modules ]; then npm install --no-fund --no-audit --loglevel=error; fi
+
+build: _install
+    @npm run --silent typecheck
+
+test: _install
+    @npm run --silent test
+
+# Run the API on http://127.0.0.1:8787 (indexes the chain when a key is set).
+dev: _install
+    npm run start
+
+clean:
+    @rm -rf node_modules vawltline.db vawltline.db-shm vawltline.db-wal

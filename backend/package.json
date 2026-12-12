@@ -1,0 +1,29 @@
+{
+  "name": "vawltline-app-backend",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Vawltline API: marketplace, applications, alerts, settings, chain proxy and vault indexer",
+  "type": "module",
+  "scripts": {
+    "prepare-off-chain": "node scripts/prepare-off-chain.mjs",
+    "pretypecheck": "npm run prepare-off-chain",
+    "typecheck": "tsc --noEmit",
+    "pretest": "npm run prepare-off-chain",
+    "test": "vitest run",
+    "prestart": "npm run prepare-off-chain",
+    "start": "tsx src/server.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "1.14.4",
+    "@meshsdk/core": "2.0.1",
+    "dotenv": "^16.4.0",
+    "hono": "4.7.11",
+    "vawltline-app-off-chain": "file:../off-chain"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "tsx": "^4.0.0",
+    "typescript": "^5.0.0",
+    "vitest": "^2.0.0"
+  }
+}
