@@ -41,7 +41,7 @@ just test-on-chain
 
 ## Off-chain: MeshJS
 
-The `off-chain/` directory holds `VawltlineClient`, the transaction builders for every Vawltline action (deploy the oracle, tUSD and pool; create, trade, pay out, liquidate and settle vaults; claim a vested payout). Its maths in `src/math.ts` mirrors `on-chain/lib/vawltline/math.ak` and shares its test vectors. With a devnet running, `just test` also runs `src/vawltline.integration.test.ts`: a payout claimed through Linear Vesting, a liquidation, an expiry settlement and attacks A1–A5 rejected by the validators.
+The `off-chain/` directory holds `VawltlineClient`, the transaction builders for every Vawltline action (deploy the oracle, tUSD and pool; create, trade, pay out, liquidate and settle vaults; claim a vested payout). Its maths in `src/math.ts` mirrors `on-chain/lib/vawltline/math.ak` and shares its test vectors. With a devnet running, `just test` also runs `src/vawltline.integration.test.ts`: a payout claimed through Linear Vesting, liquidations, an expiry settlement, and attacks A1–A5, A9 and A11, each checked to be rejected by the expected validator.
 
 ```bash
 just build-off-chain

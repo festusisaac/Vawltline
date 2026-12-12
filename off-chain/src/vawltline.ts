@@ -63,7 +63,9 @@ export type VaultStatus =
   | "RESTRICTED"
   | "LIQUIDATION"
   | "PROFIT_ELIGIBLE"
-  | "EXPIRED";
+  | "EXPIRED"
+  /** Closed: paid out, liquidated or settled (its NFT is burned). */
+  | "SETTLED";
 
 /** Parameters of a new vault (the funder is the paying wallet). */
 export type VaultParams = {
@@ -86,9 +88,14 @@ export type Tamper = {
   vaultDatum?: VaultDatum;
 };
 
-/** The outcome of building a transaction the validators should reject. */
+/**
+ * The outcome of building a transaction the validators should reject.
+ * `failedParts` are the labels of the transaction parts whose script failed
+ * (e.g. "vault", "pool", "vault-nft"; local evaluation reports the first
+ * failing script), so a test can check which validator stopped the attack.
+ */
 export type AttackResult =
-  | { rejected: true; reason: string; logs: string[] }
+  | { rejected: true; failedParts: string[]; reason: string; logs: string[] }
   | { rejected: false; tx: BuiltTx };
 
 /** Time helpers: transaction bounds are whole seconds (slot starts). */
@@ -259,6 +266,12 @@ export class VawltlineClient {
     );
   }
 
+  /** The operator adds liquidity to the pool. */
+  async addLiquidity(operator: TxWallet, amount: { lovelace: bigint; tusd: bigint }): Promise<BuiltTx> {
+    if (amount.lovelace < 0n || amount.tusd < 0n) throw new Error("addLiquidity takes non-negative amounts");
+    return this.manageLiquidity(operator, amount);
+  }
+
   /** The operator moves pool liquidity by the given deltas. */
   async manageLiquidity(operator: TxWallet, delta: { lovelace: bigint; tusd: bigint }): Promise<BuiltTx> {
     const d = this.d;
@@ -324,6 +337,18 @@ export class VawltlineClient {
     const utxos = await this.provider.fetchAddressUTxOs(this.d.vault.address, unit);
     if (!utxos[0]) throw new Error(`Vault ${vaultName} not found`);
     return this.toVault(utxos[0]);
+  }
+
+  /**
+   * The status of the vault named `vaultName` now: its live status, or
+   * SETTLED once it has been closed (paid out, liquidated or settled).
+   */
+  async statusOf(vaultName: string): Promise<{ status: VaultStatus; equity?: bigint; vault?: Vault }> {
+    const unit = this.d.vault.hash + vaultName;
+    const [utxo] = await this.provider.fetchAddressUTxOs(this.d.vault.address, unit);
+    if (!utxo) return { status: "SETTLED" };
+    const vault = this.toVault(utxo);
+    return { ...this.vaultStatus(vault, await this.oraclePrice()), vault };
   }
 
   /** Equity and status of a vault at a price, with the on-chain maths. */
@@ -481,7 +506,12 @@ export class VawltlineClient {
     const d = this.d;
     return [
       spend.plutus({ utxo: vault.utxo, script: d.vault.script, redeemer: { data: redeemer }, datum: "inline", label: "vault" }),
-      mint.plutus({ script: d.vault.script, redeemer: { data: BurnVault() }, assets: { [vault.datum.vaultName]: -1n } }),
+      mint.plutus({
+        script: d.vault.script,
+        redeemer: { data: BurnVault() },
+        assets: { [vault.datum.vaultName]: -1n },
+        label: "vault-nft",
+      }),
     ];
   }
 
@@ -496,18 +526,20 @@ export class VawltlineClient {
     );
   }
 
+  /** The parts of a liquidation: everything goes to the funder. */
+  private async liquidateParts(vault: Vault): Promise<PartEntry[]> {
+    const { from, until } = this.window(20_000, 60_000);
+    return [
+      ...this.burnParts(vault, LiquidateBreach()),
+      referenceInput({ utxo: await this.oracleUtxo() }),
+      output({ address: vault.datum.funder, value: this.allOf(vault), label: "funder" }),
+      validity({ from, until }),
+    ];
+  }
+
   /** Anyone: liquidate a vault below its floor; everything to the funder. */
   async liquidate(payer: TxWallet, vault: Vault): Promise<BuiltTx> {
-    const { from, until } = this.window(20_000, 60_000);
-    return this.builder.build(
-      [
-        ...this.burnParts(vault, LiquidateBreach()),
-        referenceInput({ utxo: await this.oracleUtxo() }),
-        output({ address: vault.datum.funder, value: this.allOf(vault), label: "funder" }),
-        validity({ from, until }),
-      ],
-      { payer },
-    );
+    return this.builder.build(await this.liquidateParts(vault), { payer });
   }
 
   /** Anyone: settle an expired vault. */
@@ -562,9 +594,12 @@ export class VawltlineClient {
       return { rejected: false, tx: await this.builder.build(parts, { payer }) };
     } catch (err) {
       if (err instanceof TxBuildError && err.code === "EVALUATION_FAILED") {
-        const failures = (err.details as { failures?: { message: string; logs: string[] }[] }).failures ?? [];
+        const failures =
+          (err.details as { failures?: { message: string; logs: string[]; part: string; label?: string }[] })
+            .failures ?? [];
         return {
           rejected: true,
+          failedParts: [...new Set(failures.map((f) => f.label ?? f.part))],
           reason: failures.map((f) => f.message).join("; ") || err.message,
           logs: failures.flatMap((f) => f.logs),
         };
@@ -643,12 +678,52 @@ export class VawltlineClient {
     const { from, until } = this.window(20_000, 60_000);
     return this.attempt(
       [
-        spend.plutus({ utxo: vault.utxo, script: this.d.vault.script, redeemer: { data: Trade() }, datum: "inline" }),
+        spend.plutus({
+          utxo: vault.utxo,
+          script: this.d.vault.script,
+          redeemer: { data: Trade() },
+          datum: "inline",
+          label: "vault",
+        }),
         guard.pubKey({ keyHash: vault.datum.funderCredential.hash }),
         validity({ from, until }),
       ],
       funder,
     );
+  }
+
+  /**
+   * A9 "Double satisfaction": liquidate two breached vaults of the same funder
+   * with ONE funder output worth one vault, and keep the other. Each vault's
+   * "everything to the funder" rule alone would accept the shared output.
+   */
+  async attackDoubleSatisfaction(payer: TxWallet, a: Vault, b: Vault): Promise<AttackResult> {
+    if (a.datum.funder !== b.datum.funder) throw new Error("A9 needs two vaults of the same funder");
+    const d = this.d;
+    const { from, until } = this.window(20_000, 60_000);
+    const spendVault = (v: Vault, label: string) =>
+      spend.plutus({ utxo: v.utxo, script: d.vault.script, redeemer: { data: LiquidateBreach() }, datum: "inline", label });
+    return this.attempt(
+      [
+        spendVault(a, "vault-a"),
+        spendVault(b, "vault-b"),
+        mint.plutus({
+          script: d.vault.script,
+          redeemer: { data: BurnVault() },
+          assets: { [a.datum.vaultName]: -1n, [b.datum.vaultName]: -1n },
+          label: "vault-nft",
+        }),
+        referenceInput({ utxo: await this.oracleUtxo() }),
+        output({ address: a.datum.funder, value: this.allOf(a), label: "funder" }),
+        validity({ from, until }),
+      ],
+      payer,
+    );
+  }
+
+  /** A11 "Liquidate a healthy vault": an honest liquidation of a vault above its floor. */
+  async attackLiquidateHealthy(payer: TxWallet, vault: Vault): Promise<AttackResult> {
+    return this.attempt(await this.liquidateParts(vault), payer);
   }
 
   /** The smallest tUSD purchase worth a whole number of lovelace: `price_den` units. */

@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { hasBundledBlueprint } from "./blueprint.js";
 import { resolveNetwork } from "./node.js";
-import { quantityOf, type Vault, VawltlineClient } from "./vawltline.js";
+import { type AttackResult, quantityOf, type Vault, VawltlineClient } from "./vawltline.js";
 
 // End-to-end test of the whole protocol against a local Yaci devnet: deploy
 // the oracle, tUSD and pool; then a profitable vault is paid out through
@@ -51,6 +51,19 @@ async function poll<T>(fn: () => Promise<T>, ok: (v: T) => boolean, tries = 90, 
     await wait(ms);
   }
   throw new Error("timed out waiting for the devnet");
+}
+
+/**
+ * Assert an attack was rejected during script evaluation, by a validator of
+ * one of the `expected` transaction parts (the evaluator reports the first
+ * script that fails), and log the evaluator's reason.
+ */
+function expectBlocked(id: string, result: AttackResult, expected: string[]) {
+  expect(result.rejected, `${id} must be rejected`).toBe(true);
+  if (!result.rejected) return;
+  console.info(`${id} rejected by ${result.failedParts.join(", ")}: ${result.reason.slice(0, 160)}`);
+  expect(result.failedParts.length, `${id}: no failing script reported`).toBeGreaterThan(0);
+  for (const part of result.failedParts) expect(expected, `${id} rejected by the wrong validator`).toContain(part);
 }
 
 (canRun ? describe : describe.skip)("Vawltline on a Yaci devnet", () => {
@@ -142,24 +155,28 @@ async function poll<T>(fn: () => Promise<T>, ok: (v: T) => boolean, tries = 90, 
     expiringVault = (await openVault(900n * ADA, 1_100n * ADA, expiry)).datum.vaultName;
   }, 300_000);
 
-  it("rejects attacks on a live vault (A1-A5)", async () => {
+  it("rejects attacks on a live vault (A1-A5), each by the vault validator", async () => {
     // Floor 980 ADA: a 500 ADA purchase loses 25 ADA to the haircut.
     const vault = await openVault(980n * ADA, 1_100n * ADA, Date.now() + 3_600_000);
     expect(client.vaultStatus(vault, await client.oraclePrice()).status).toBe("ACTIVE");
 
-    const a1 = await client.attackStealCapital(wallets.trader, vault, 10n * ADA);
-    expect(a1.rejected, "A1 steal capital").toBe(true);
-    const a2 = await client.attackRewriteRules(wallets.trader, vault);
-    expect(a2.rejected, "A2 rewrite the rules").toBe(true);
-    const a3 = await client.attackBypassRiskLimit(wallets.trader, vault, 250_000_000n);
-    expect(a3.rejected, "A3 bypass the risk limit").toBe(true);
+    // The pool sees an honest swap in A1-A3: only the vault refuses.
+    expectBlocked("A1 steal capital", await client.attackStealCapital(wallets.trader, vault, 10n * ADA), ["vault"]);
+    expectBlocked("A2 rewrite the rules", await client.attackRewriteRules(wallets.trader, vault), ["vault"]);
+    expectBlocked(
+      "A3 bypass the risk limit",
+      await client.attackBypassRiskLimit(wallets.trader, vault, 250_000_000n),
+      ["vault"],
+    );
 
     const fake = await client.deployOracleInstance(wallets.attacker, { num: 1n, den: 1_000n });
     await send(fake.tx);
-    const a4 = await client.attackFakeOracle(wallets.attacker, vault, fake.unit, fake.address);
-    expect(a4.rejected, "A4 fake oracle").toBe(true);
-    const a5 = await client.attackFunderRugPull(wallets.funder, vault);
-    expect(a5.rejected, "A5 funder rug-pull").toBe(true);
+    expectBlocked(
+      "A4 fake oracle",
+      await client.attackFakeOracle(wallets.attacker, vault, fake.unit, fake.address),
+      ["vault"],
+    );
+    expectBlocked("A5 funder rug-pull", await client.attackFunderRugPull(wallets.funder, vault), ["vault"]);
 
     // An honest trade on the same vault still goes through.
     const after = await trade(vault, 1_000_000n);
@@ -182,7 +199,7 @@ async function poll<T>(fn: () => Promise<T>, ok: (v: T) => boolean, tries = 90, 
     const payoutHash = await send(await client.payout(wallets.keeper, vault));
     // Profit 250 ADA: the trader's 80% vests, the funder gets the rest.
     expect(await balance(wallets.funder)).toBe(funderBefore + 1_050n * ADA);
-    await expect(client.findVault(vault.datum.vaultName)).rejects.toThrow();
+    expect((await client.statusOf(vault.datum.vaultName)).status).toBe("SETTLED");
 
     const vesting = await client.vestingUtxoOf(payoutHash);
     expect(quantityOf(vesting, "lovelace")).toBe(200n * ADA);
@@ -195,26 +212,49 @@ async function poll<T>(fn: () => Promise<T>, ok: (v: T) => boolean, tries = 90, 
     expect(await balance(wallets.trader)).toBeGreaterThan(traderBefore + 199n * ADA);
   }, 400_000);
 
-  it("liquidates a vault that breaches its floor", async () => {
+  it("liquidates breached vaults, refusing a healthy one (A11) and double satisfaction (A9)", async () => {
     await setPrice(2n, 1n);
-    let vault = await openVault(900n * ADA, 1_100n * ADA, Date.now() + 3_600_000);
-    vault = await trade(vault, 400_000_000n); // 800 ADA of tUSD: equity 960
-    expect(client.vaultStatus(vault, await client.oraclePrice()).status).not.toBe("LIQUIDATION");
+    const opened = [
+      await openVault(900n * ADA, 1_100n * ADA, Date.now() + 3_600_000),
+      await openVault(900n * ADA, 1_100n * ADA, Date.now() + 3_600_000),
+    ];
+    const vaults: Vault[] = [];
+    for (const v of opened) vaults.push(await trade(v, 400_000_000n)); // 800 ADA of tUSD: equity 960
+    for (const v of vaults) {
+      expect(client.vaultStatus(v, await client.oraclePrice()).status).not.toBe("LIQUIDATION");
+    }
 
-    // A healthy vault cannot be liquidated (A11).
-    await expect(client.liquidate(wallets.keeper, vault)).rejects.toThrow();
+    expectBlocked("A11 liquidate a healthy vault", await client.attackLiquidateHealthy(wallets.keeper, vaults[0]), [
+      "vault",
+    ]);
 
     await setPrice(1n, 1n); // equity 200 + 380 = 580 < 900
-    expect(client.vaultStatus(vault, await client.oraclePrice()).status).toBe("LIQUIDATION");
-    const funderBefore = await balance(wallets.funder);
-    await send(await client.liquidate(wallets.keeper, vault));
-    expect(await balance(wallets.funder)).toBe(funderBefore + 200n * ADA);
-    const tusd = (await provider.fetchAddressUTxOs(await wallets.funder.getChangeAddress())).reduce(
-      (sum, u) => sum + quantityOf(u, client.deployment!.tusd.unit),
-      0n,
+    for (const v of vaults) {
+      expect(client.vaultStatus(v, await client.oraclePrice()).status).toBe("LIQUIDATION");
+    }
+
+    // One funder output for two vaults: the second vault would go to the payer.
+    // Both vault spends fail the one-vault-input rule, and the NFT policy
+    // refuses two burns.
+    expectBlocked(
+      "A9 double satisfaction",
+      await client.attackDoubleSatisfaction(wallets.keeper, vaults[0], vaults[1]),
+      ["vault-a", "vault-b", "vault-nft"],
     );
-    expect(tusd).toBe(400_000_000n);
-  }, 300_000);
+
+    const funderAddress = await wallets.funder.getChangeAddress();
+    const funderTusd = async () =>
+      (await provider.fetchAddressUTxOs(funderAddress)).reduce(
+        (sum, u) => sum + quantityOf(u, client.deployment!.tusd.unit),
+        0n,
+      );
+    const funderBefore = await balance(wallets.funder);
+    const tusdBefore = await funderTusd();
+    for (const v of vaults) await send(await client.liquidate(wallets.keeper, v));
+    expect(await balance(wallets.funder)).toBe(funderBefore + 400n * ADA);
+    expect(await funderTusd()).toBe(tusdBefore + 800_000_000n);
+    for (const v of vaults) expect((await client.statusOf(v.datum.vaultName)).status).toBe("SETTLED");
+  }, 400_000);
 
   it("settles an expired vault back to the funder", async () => {
     await wait(Math.max(0, expiry + 5_000 - Date.now()));
@@ -223,6 +263,7 @@ async function poll<T>(fn: () => Promise<T>, ok: (v: T) => boolean, tries = 90, 
     const funderBefore = await balance(wallets.funder);
     await send(await client.settleExpired(wallets.keeper, vault));
     expect(await balance(wallets.funder)).toBe(funderBefore + 1_000n * ADA);
+    expect((await client.statusOf(expiringVault)).status).toBe("SETTLED");
   }, 300_000);
 });
 
