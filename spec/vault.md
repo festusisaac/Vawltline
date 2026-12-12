@@ -245,6 +245,12 @@ which validator.
 - The oracle is a mock operated by the deployer (production: Charli3 or
   Orcfax). The operator can set any price, and could stop updating it (then
   trades and liquidations wait for a fresh price). The vault enforces only
-  what it can verify against that price.
+  what it can verify against that price. In the preprod demo the backend can
+  hold the operator key to keep the price fresh and to serve a market
+  simulator (signed-in users move the price, at most 25% per update, between
+  0.5 and 10 ADA per tUSD). That is a demo convenience and the same trust
+  assumption: whoever holds the operator key sets the price.
+- Offers, applications, profiles and alerts are off-chain (the backend). Vault
+  rules, balances and payouts do not depend on them.
 - tUSD is a test token minted by the pool operator; it has no backing.
 - Liquidation, payout and settlement need someone to submit a transaction.

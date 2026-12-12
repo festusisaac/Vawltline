@@ -9,7 +9,7 @@ import {
   stringToHex,
 } from "@meshsdk/core";
 import { blake2b } from "@meshsdk/core-cst";
-import { addressToData, credentialToData, type Credential } from "@contracts-library/meshjs";
+import { addressToData, credentialToData, type Credential, type VestingDatum } from "@contracts-library/meshjs";
 
 // Plutus Data encodings of the on-chain types (on-chain/lib/vawltline/types.ak).
 // Aiken encodes a record as `Constr 0 [fields in declaration order]` and the
@@ -194,5 +194,22 @@ export function decodeVaultDatum(cbor: string, networkId: number): VaultDatum {
     payoutVestDurationMs: Number(int(f[9])),
     payoutRecoveryDelayMs: Number(int(f[10])),
     vaultName: bytes(f[11]),
+  };
+}
+
+/** Decode a contracts-library Linear Vesting datum (vesting/types.ak). */
+export function decodeVestingDatum(cbor: string): VestingDatum {
+  const f = constr(cbor, 6);
+  const cred = (c: Json): Credential => ({ kind: Number(c.constructor) === 0 ? "key" : "script", hash: bytes(c.fields![0]) });
+  return {
+    beneficiary: cred(f[0]),
+    locker: cred(f[1]),
+    vesting: (f[2].list ?? []).map((a) => {
+      const [policyId, assetName, total] = a.fields!;
+      return { policyId: bytes(policyId), assetName: bytes(assetName), total: int(total) };
+    }),
+    startTime: Number(int(f[3])),
+    endTime: Number(int(f[4])),
+    recoveryTime: Number(int(f[5])),
   };
 }

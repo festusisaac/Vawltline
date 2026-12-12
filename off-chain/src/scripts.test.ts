@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { hasBundledBlueprint } from "./blueprint.js";
-import { decodeVaultDatum, vaultDatumToData, vaultTokenName } from "./data.js";
+import { decodeVaultDatum, decodeVestingDatum, vaultDatumToData, vaultTokenName } from "./data.js";
+import { vestingDatumToData, type VestingDatum } from "@contracts-library/meshjs";
 import { deriveDeployment } from "./scripts.js";
 import { pubKeyAddress, serializeAddressObj, serializeData } from "@meshsdk/core";
 
@@ -55,5 +56,17 @@ describe("Vawltline scripts", () => {
       vaultName: "ab".repeat(32),
     };
     expect(decodeVaultDatum(serializeData(vaultDatumToData(datum)), 0)).toEqual(datum);
+  });
+
+  it("decodes a Linear Vesting datum (the payout schedule)", () => {
+    const datum: VestingDatum = {
+      beneficiary: { kind: "key", hash: "11".repeat(28) },
+      locker: { kind: "key", hash: "22".repeat(28) },
+      vesting: [{ policyId: "", assetName: "", total: 1_600_000_000n }],
+      startTime: 1_800_000_000_000,
+      endTime: 1_800_604_800_000,
+      recoveryTime: 1_801_209_600_000,
+    };
+    expect(decodeVestingDatum(serializeData(vestingDatumToData(datum)))).toEqual(datum);
   });
 });

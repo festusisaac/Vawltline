@@ -25,7 +25,35 @@ export type Alert = {
   created_at: number;
 };
 
+/** The notification setting (Settings.events) each alert kind belongs to. */
+const EVENT_OF: Record<string, string> = {
+  vault_funded: "funded",
+  vault_created: "funded",
+  warning: "warning",
+  restricted: "warning",
+  liquidation: "liquidation",
+  liquidated: "liquidation",
+  profit_eligible: "target",
+  payout: "payout",
+  settled: "payout",
+  application: "applications",
+  approved: "applications",
+  declined: "applications",
+  entry_paid: "applications",
+};
+
+/** False when the recipient turned this kind of event off in their settings. */
+function wanted(db: Db, recipient: string, kind: string): boolean {
+  const event = EVENT_OF[kind];
+  if (!event) return true;
+  const rows = db
+    .prepare("SELECT s.data AS data FROM settings s JOIN profiles p ON p.address = s.address WHERE p.key_hash = ?")
+    .all(recipient) as { data: string }[];
+  return !rows.some((r) => (JSON.parse(r.data) as { events?: Record<string, boolean> }).events?.[event] === false);
+}
+
 export function addAlert(db: Db, a: AlertInput): void {
+  if (!wanted(db, a.recipient, a.kind)) return;
   db.prepare(
     `INSERT OR IGNORE INTO alerts (recipient, kind, severity, title, body, link, dedupe, created_at)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,

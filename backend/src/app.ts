@@ -7,6 +7,7 @@ import { type Chain, proxyAllowed } from "./chain.js";
 import type { Config, DeploymentRecord } from "./config.js";
 import { type Db, now, type Row, tx } from "./db.js";
 import { traderRecord, type VaultRow } from "./indexer.js";
+import { KeeperBusy, type PriceKeeper } from "./oracle.js";
 
 // The Vawltline HTTP API. Off-chain features only: profiles, offers,
 // applications, alerts and settings, plus read access to the indexed vault
@@ -18,13 +19,15 @@ export type AppDeps = {
   config: Pick<Config, "network" | "networkId" | "allowedOrigins">;
   deployment: DeploymentRecord | null;
   chain: Chain | null;
+  /** The demo oracle keeper, when the operator key is configured. */
+  keeper?: PriceKeeper | null;
 };
 
 type Vars = { address: string; keyHash: string };
 
 class HttpError extends Error {
   constructor(
-    readonly status: 400 | 401 | 403 | 404 | 409 | 502,
+    readonly status: 400 | 401 | 403 | 404 | 409 | 429 | 502 | 503,
     message: string,
   ) {
     super(message);
@@ -76,6 +79,10 @@ export function createApp(deps: AppDeps) {
   const app = new Hono<{ Variables: Vars }>();
 
   app.use("/api/*", cors({ origin: deps.config.allowedOrigins, allowHeaders: ["Content-Type", "Authorization"] }));
+  app.use("/api/*", async (_c, next) => {
+    deps.keeper?.touch();
+    await next();
+  });
 
   app.onError((err, c) => {
     if (err instanceof HttpError) return c.json({ error: err.message }, err.status);
@@ -255,6 +262,28 @@ export function createApp(deps: AppDeps) {
 
   const me = new Hono<{ Variables: Vars }>();
   me.use("*", requireAuth);
+
+  // ---------------------------- DEMO ORACLE --------------------------------
+
+  app.get("/api/oracle", async (c) => {
+    if (!deps.keeper) return c.json({ keeper: false });
+    return c.json(await deps.keeper.state());
+  });
+
+  // The market simulator: a signed-in user moves the mock oracle price
+  // (bounded and serialised by the keeper).
+  me.post("/oracle/price", async (c) => {
+    if (!deps.keeper) throw new HttpError(503, "The demo price feed isn't running on this server");
+    const { price } = await body<{ price: unknown }>(c);
+    if (typeof price !== "number") throw new HttpError(400, "price must be a number (ADA per tUSD)");
+    try {
+      return c.json({ txHash: await deps.keeper.setPrice(price) });
+    } catch (err) {
+      if (err instanceof KeeperBusy) throw new HttpError(429, err.message);
+      if (err instanceof RangeError) throw new HttpError(400, err.message);
+      throw err;
+    }
+  });
 
   me.post("/auth/logout", (c) => {
     signOut(db, c.req.header("authorization")!.replace(/^Bearer\s+/i, ""));

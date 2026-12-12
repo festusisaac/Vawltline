@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { createApp, linkFundedApplications } from "./app.js";
 import { proxyAllowed } from "./chain.js";
 import { type Db, openDb } from "./db.js";
+import { checkPrice, KeeperBusy, type OracleState, type PriceKeeper, toFraction } from "./oracle.js";
 
 const config = { network: "preprod", networkId: 0, allowedOrigins: ["http://localhost:5173"] };
 
@@ -132,6 +133,48 @@ describe("Vawltline API", () => {
     expect(mine.json[0]).toMatchObject({ status: "funded", vaultName: "ab" });
   });
 
+  it("serves the market simulator through the keeper, signed in only", async () => {
+    let state: OracleState = { num: 2, den: 1, updatedAt: 0, pending: null, keeper: true };
+    const keeper: PriceKeeper = {
+      touch() {},
+      state: async () => state,
+      async setPrice(price) {
+        if (state.pending) throw new KeeperBusy();
+        const err = checkPrice(state.num / state.den, price);
+        if (err) throw new RangeError(err);
+        state = { ...state, pending: "ab".repeat(32) };
+        return state.pending!;
+      },
+    };
+    app = createApp({ db, config, deployment: null, chain: null, keeper });
+    expect((await call("GET", "/api/oracle")).json.num).toBe(2);
+    expect((await call("POST", "/api/oracle/price", { body: { price: 2.1 } })).status).toBe(401);
+    const { token } = await signIn();
+    expect((await call("POST", "/api/oracle/price", { token, body: { price: 9 } })).status).toBe(400);
+    expect((await call("POST", "/api/oracle/price", { token, body: { price: 2.1 } })).json.txHash).toBe("ab".repeat(32));
+    expect((await call("POST", "/api/oracle/price", { token, body: { price: 2.2 } })).status).toBe(429);
+  });
+
+  it("reports the simulator as unavailable without a keeper", async () => {
+    expect((await call("GET", "/api/oracle")).json.keeper).toBe(false);
+    const { token } = await signIn();
+    expect((await call("POST", "/api/oracle/price", { token, body: { price: 2 } })).status).toBe(503);
+  });
+
+  it("doesn't raise alerts for events the recipient turned off", async () => {
+    const funder = await signIn();
+    const trader = await signIn();
+    const settings = (await call("GET", "/api/me/settings", { token: funder.token })).json;
+    const off = await call("PUT", "/api/me/settings", { token: funder.token, body: { ...settings, events: { ...settings.events, applications: false } } });
+    expect(off.json.events.applications).toBe(false);
+    const offer = await call("POST", "/api/offers", {
+      token: funder.token,
+      body: { name: "Quiet", capitalAda: 1000, slots: 1, drawdownPct: 10, targetPct: 10, durationDays: 30, splitBps: 8000, vestMs: 86400000 },
+    });
+    await call("POST", `/api/offers/${offer.json.id}/applications`, { token: trader.token, body: { message: "hi" } });
+    expect((await call("GET", "/api/me/alerts", { token: funder.token })).json.alerts).toHaveLength(0);
+  });
+
   it("validates profile handles and keeps them unique", async () => {
     const a = await signIn();
     const b = await signIn();
@@ -152,5 +195,17 @@ describe("chain proxy allow-list", () => {
     expect(proxyAllowed("pools")).toBe(false);
     expect(proxyAllowed("network")).toBe(false);
     expect(proxyAllowed("addresses/../../etc")).toBe(false);
+  });
+});
+
+describe("demo oracle bounds", () => {
+  it("bounds each price move and expresses prices as reduced fractions", () => {
+    expect(checkPrice(2, 2.5)).toBeNull();
+    expect(checkPrice(2, 2.6)).toMatch(/at most 25%/);
+    expect(checkPrice(0.6, 0.4)).toMatch(/between/);
+    expect(checkPrice(2, Number.NaN)).toMatch(/Enter/);
+    expect(toFraction(2)).toEqual({ num: 2n, den: 1n });
+    expect(toFraction(2.1)).toEqual({ num: 21n, den: 10n });
+    expect(toFraction(1.85)).toEqual({ num: 37n, den: 20n });
   });
 });
