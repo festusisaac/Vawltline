@@ -1,0 +1,49 @@
+{
+  "network": "preprod",
+  "networkId": 0,
+  "operator": "77b31a1bf4172516831d09f8dd98410a1d81276eb7990b08e6e0a88f",
+  "vault": {
+    "scriptHash": "c732e4cddf911d52b48445ec70bb1850ab392e7f8abee1f6ca9c54ac",
+    "address": "addr_test1wrrn9exdm7g36545s3z7cu9mrpg2kwfw079tac0ke2w9ftqyx9j86",
+    "nftPolicyId": "c732e4cddf911d52b48445ec70bb1850ab392e7f8abee1f6ca9c54ac"
+  },
+  "oracle": {
+    "scriptHash": "44ef065623f971462f0be358307a019257c9b0eb30da1df02e07cc94",
+    "address": "addr_test1wpzw7pjky0uhz330p034svr6qxf90jdsavcd580s9crue9qynkjy5",
+    "nftPolicyId": "44ef065623f971462f0be358307a019257c9b0eb30da1df02e07cc94",
+    "nftUnit": "44ef065623f971462f0be358307a019257c9b0eb30da1df02e07cc944f5241434c45",
+    "seed": {
+      "txHash": "a81e2b7fbc02a3a705752203dd42d1d775999b114e2bbf477aa890256c2033b8",
+      "outputIndex": 0
+    }
+  },
+  "pool": {
+    "scriptHash": "1d09e2cd77f61b9922a1bf5caba5314bf1ab4831ba258c5c3a21b147",
+    "address": "addr_test1wqwsnckdwlmphxfz5xl4e2a9x99lr26gxxaztrzu8gsmz3cwgyn89",
+    "nftPolicyId": "1d09e2cd77f61b9922a1bf5caba5314bf1ab4831ba258c5c3a21b147",
+    "nftUnit": "1d09e2cd77f61b9922a1bf5caba5314bf1ab4831ba258c5c3a21b147504f4f4c",
+    "seed": {
+      "txHash": "a81e2b7fbc02a3a705752203dd42d1d775999b114e2bbf477aa890256c2033b8",
+      "outputIndex": 1
+    }
+  },
+  "tusd": {
+    "policyId": "d65e71ebe5cf79960256445788fdb43a358d5e1c3507215f2d3d0351",
+    "unit": "d65e71ebe5cf79960256445788fdb43a358d5e1c3507215f2d3d035174555344"
+  },
+  "vesting": {
+    "scriptHash": "22de5b9b3db7c2e9f7cef943d5c8a6e667193114328c9676276a8bb1",
+    "address": "addr_test1wq3dukum8kmu960hemu584wg5mnxwxf3zsege9nkya4ghvg0mmkaq",
+    "source": "@contracts-library/meshjs 0.2.0"
+  },
+  "risk": {
+    "haircutBps": "500",
+    "maxOracleAgeMs": 600000,
+    "maxValidityWidthMs": 600000
+  },
+  "txs": {
+    "oracle": "ee32c10be21dbf845ea68620e83d606d49c2209678a5e4c12195912c63ebcc2a",
+    "tusd": "eb12175594d0a13322017388c2d142afbbb82225980dd92eeb64b1033c91825a",
+    "pool": "5fa98e791955ad8916e7950d93a63531937a43599e4562a45c480b9f47c55369"
+  }
+}

@@ -27,5 +27,10 @@ test: _install
 dev: _install
     npm run start
 
+# Deploy the oracle, tUSD and pool to preprod (see scripts/deploy-preprod.ts).
+deploy-preprod: _install
+    @npm run --silent bundle-blueprint
+    npx tsx scripts/deploy-preprod.ts
+
 clean:
     @rm -rf node_modules dist

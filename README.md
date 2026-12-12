@@ -58,12 +58,38 @@ just test-integration
 
 ## Network
 
-The active network is controlled by a single variable — `CARDANO_NETWORK` in [`.env`](.env) — which every component reads at runtime. This project is generated for **preview**:
+The active network is controlled by a single variable — `CARDANO_NETWORK` in [`.env`](.env) — which every component reads at runtime. This project is generated for preview and deployed on **preprod**:
 
 ```bash
-CARDANO_NETWORK=preview
+CARDANO_NETWORK=preprod
 ```
 To target a different network, edit that one line to `preview`, `preprod`, or `mainnet` and re-run your component's `just` task. Public networks also require a [Demeter](https://demeter.run) API key for that network (`DEMETER_API_KEY`) — set it alongside `CARDANO_NETWORK` in `.env`.
+
+## Preprod deployment
+
+Deployed with `just -f off-chain/Justfile deploy-preprod`; the full record,
+including seeds and transaction IDs, is [`deployments/preprod.json`](deployments/preprod.json).
+Each NFT policy is the same multi-validator as its spend script, so the policy
+ID equals the script hash.
+
+| Script | Script hash / policy ID | Address |
+|--------|-------------------------|---------|
+| Vault (spend + vault NFT policy) | `c732e4cddf911d52b48445ec70bb1850ab392e7f8abee1f6ca9c54ac` | `addr_test1wrrn9exdm7g36545s3z7cu9mrpg2kwfw079tac0ke2w9ftqyx9j86` |
+| Mock oracle (spend + `ORACLE` NFT policy) | `44ef065623f971462f0be358307a019257c9b0eb30da1df02e07cc94` | `addr_test1wpzw7pjky0uhz330p034svr6qxf90jdsavcd580s9crue9qynkjy5` |
+| Swap pool (spend + `POOL` NFT policy) | `1d09e2cd77f61b9922a1bf5caba5314bf1ab4831ba258c5c3a21b147` | `addr_test1wqwsnckdwlmphxfz5xl4e2a9x99lr26gxxaztrzu8gsmz3cwgyn89` |
+| tUSD (minting policy) | `d65e71ebe5cf79960256445788fdb43a358d5e1c3507215f2d3d0351` | — |
+| Linear Vesting (contracts-library, unmodified) | `22de5b9b3db7c2e9f7cef943d5c8a6e667193114328c9676276a8bb1` | `addr_test1wq3dukum8kmu960hemu584wg5mnxwxf3zsege9nkya4ghvg0mmkaq` |
+
+| Transaction | ID |
+|-------------|----|
+| Oracle deployed (price 2 lovelace per tUSD unit) | [`ee32c10be21dbf845ea68620e83d606d49c2209678a5e4c12195912c63ebcc2a`](https://preprod.cardanoscan.io/transaction/ee32c10be21dbf845ea68620e83d606d49c2209678a5e4c12195912c63ebcc2a) |
+| tUSD minted | [`eb12175594d0a13322017388c2d142afbbb82225980dd92eeb64b1033c91825a`](https://preprod.cardanoscan.io/transaction/eb12175594d0a13322017388c2d142afbbb82225980dd92eeb64b1033c91825a) |
+| Pool deployed (2,000 ADA + 1,000,000,000 tUSD units) | [`5fa98e791955ad8916e7950d93a63531937a43599e4562a45c480b9f47c55369`](https://preprod.cardanoscan.io/transaction/5fa98e791955ad8916e7950d93a63531937a43599e4562a45c480b9f47c55369) |
+
+Risk settings fixed in the vault script: haircut 5%, oracle price at
+most 10 minutes old, trade validity range at most
+10 minutes. The mock oracle must be refreshed by its operator
+before trades and liquidations once its price is older than that.
 
 ## Third-party components
 
