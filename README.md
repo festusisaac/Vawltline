@@ -41,7 +41,7 @@ just test-on-chain
 
 ## Off-chain: MeshJS
 
-The `off-chain/` directory contains the transaction building and submission logic written in TypeScript.
+The `off-chain/` directory holds `VawltlineClient`, the transaction builders for every Vawltline action (deploy the oracle, tUSD and pool; create, trade, pay out, liquidate and settle vaults; claim a vested payout). Its maths in `src/math.ts` mirrors `on-chain/lib/vawltline/math.ak` and shares its test vectors. With a devnet running, `just test` also runs `src/vawltline.integration.test.ts`: a payout claimed through Linear Vesting, a liquidation, an expiry settlement and attacks A1–A5 rejected by the validators.
 
 ```bash
 just build-off-chain
@@ -72,9 +72,14 @@ To target a different network, edit that one line to `preview`, `preprod`, or `m
 | [cardano-init](https://github.com/input-output-hk/cardano-init) | Project scaffold (Justfiles, devnet scripts, gift-card example) | First commit of this repository |
 | [contracts-library](https://github.com/input-output-hk/contracts-library) — Aiken package `input-output-hk/contracts-library-aiken` v0.2.0 | Linear Vesting types (`VestingDatum`, `VestedAsset`) for trader payouts; the vesting validator is used unmodified | `on-chain/aiken.toml` |
 | [Aiken stdlib](https://github.com/aiken-lang/stdlib) v4.0.0 | Standard library | `on-chain/aiken.toml` |
+| [contracts-library](https://github.com/input-output-hk/contracts-library) — npm `@contracts-library/meshjs` 0.2.0 | Linear Vesting off-chain: the published vesting script, its datum encoding and the trader's claim transaction | `off-chain/package.json` |
 | [MeshJS](https://meshjs.dev) | Off-chain transaction building | `off-chain/package.json` |
 | [Yaci DevKit](https://devkit.yaci.xyz) | Local devnet for end-to-end tests | `devnet/` |
 
 New work for Vawltline: everything under `on-chain/lib/vawltline/`, the
-`vault`, `oracle`, `pool` and `tusd` validators in `on-chain/validators/`, and
-`spec/vault.md`.
+`vault`, `oracle`, `pool` and `tusd` validators in `on-chain/validators/`, the
+off-chain client in `off-chain/src/` (`vawltline.ts`, `scripts.ts`, `data.ts`,
+`math.ts`, `blueprint.ts`, the devnet end-to-end test
+`vawltline.integration.test.ts`, and the cardano-init `node.ts`/`cli.ts`
+adapted to it), and `spec/vault.md`. The cardano-init gift-card example has
+been removed.

@@ -1,9 +1,12 @@
-// Library entry point. Re-exports the framework-agnostic core so the package
-// can be imported from a backend or a frontend:
+// Library entry point: the framework-agnostic core, importable from a backend
+// or a frontend.
 //
-//   import { GiftCardContract, getGiftCardValidators } from "vawltline-app-off-chain";
+//   import { VawltlineClient, deriveDeployment } from "vawltline-app-off-chain";
 //
-// Node-only helpers (reading the blueprint from disk, building a wallet from
-// environment variables) live behind the "vawltline-app-off-chain/node"
-// subpath so they never reach a browser bundle.
-export * from "./contract.js";
+// Node-only helpers (environment, provider and wallet wiring) live behind the
+// "vawltline-app-off-chain/node" subpath so they never reach a browser bundle.
+export * from "./blueprint.js";
+export * from "./data.js";
+export * from "./math.js";
+export * from "./scripts.js";
+export * from "./vawltline.js";

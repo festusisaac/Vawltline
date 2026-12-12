@@ -1447,3 +1447,9 @@ test spend_fails_a5_funder_withdraws() fail {
     },
   )
 }
+
+// Test vector shared with the off-chain vaultTokenName test:
+// blake2b_256(0x55 * 32 ++ 0x0003).
+test vault_token_name_vector() {
+  vault_token_name(seed()) == #"7c0801ae2b99bf6ff7438a295328f029d5f3ac63c68e9138672faa45a2e9aad6"
+}
