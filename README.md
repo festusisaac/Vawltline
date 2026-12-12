@@ -11,6 +11,9 @@ vawltline-app/
 ├── on-chain/                   # Aiken
 ├── off-chain/                  # MeshJS (TypeScript)
 ├── devnet/                     # Yaci DevKit (TypeScript)
+├── backend/                    # Vawltline API: Hono + SQLite (TypeScript)
+├── frontend/                   # Vawltline web app: React + Vite + MeshJS
+├── deployments/                # Deployed script record per network (preprod.json)
 ├── blueprint/                  # CIP-57 Plutus blueprint (drop or build plutus.json here)
 ├── spec/                       # Protocol specification (plain Markdown)
 └── README.md
@@ -29,6 +32,57 @@ just clean    # Remove build artifacts
 `build`, `test`, and `clean` run from the top level. Some components also expose a long-running `dev` — a watch mode, a local devnet, or a REPL. Not every component has one (it's optional), so check with `just -f <dir>/Justfile --list` and run it directly, e.g. `just -f <dir>/Justfile dev`.
 
 When a component provisions a local devnet, its `dev` writes the connection details into `.env` and the off-chain component connects to it automatically; with no local devnet it falls back to Demeter's Blockfrost-compatible API (needs `DEMETER_API_KEY`). You never wire this by hand — it follows the presence of `INDEXER_URL` in `.env`.
+
+## Run the app
+
+```bash
+cp backend/.env.example backend/.env.local   # add a preprod BLOCKFROST_PROJECT_ID or DEMETER_API_KEY
+just frontend                                # API on :8787, app on http://localhost:5173
+```
+
+You need a CIP-30 wallet (e.g. Lace) on **preprod** with test ADA from the
+[faucet](https://docs.cardano.org/cardano-testnets/tools/faucet). `just frontend`
+runs until you stop it and is not part of `build`/`test`. Each half also runs on
+its own: `just -f backend/Justfile dev` and `just -f frontend/Justfile dev`.
+
+The deployed oracle is a mock price feed, and the vault refuses prices older
+than 10 minutes. To trade on preprod, set `OPERATOR_MNEMONIC` (the deployment
+operator's key) in `backend/.env.local`: the API then re-posts the price while
+the app is in use and serves the dashboard's market simulator (bounded to ±25%
+per update). Without it the app still reads everything, but trades wait for a
+fresh price.
+
+## Frontend: React + Vite
+
+`frontend/` is the web app: landing page, vault dashboards (trader, funder,
+closed-vault summary), create vault, Break the Vault, payouts, marketplace,
+applications, inbox, profiles and settings. Every transaction is built in the
+browser with `VawltlineClient` and signed by the user's wallet; building it runs
+the validators first, so a transaction the rules forbid is shown as rejected
+before anything is signed. Break the Vault builds attacks A1–A5 against a live
+vault and shows the validator's own error; rejected transactions are never
+signed or submitted.
+
+```bash
+just build-frontend
+just test-frontend
+```
+
+## Backend: Hono + SQLite
+
+`backend/` holds what can't live on-chain: wallet sign-in (CIP-8 signature over
+a one-time nonce), offers and applications, entry-fee payments checked on-chain,
+profiles, settings and an alert inbox. An indexer follows the vault address to
+build each trader's record and raise alerts (warning, liquidation possible,
+target hit, closed). The browser reads the chain through an allow-listed proxy
+(`/api/chain`), so the provider key stays on the server. The API never holds
+user keys or funds; the optional oracle keeper holds only the demo oracle's
+operator key.
+
+```bash
+just build-backend
+just test-backend
+```
 
 ## On-chain: Aiken
 
@@ -101,11 +155,17 @@ before trades and liquidations once its price is older than that.
 | [contracts-library](https://github.com/input-output-hk/contracts-library) — npm `@contracts-library/meshjs` 0.2.0 | Linear Vesting off-chain: the published vesting script, its datum encoding and the trader's claim transaction | `off-chain/package.json` |
 | [MeshJS](https://meshjs.dev) | Off-chain transaction building | `off-chain/package.json` |
 | [Yaci DevKit](https://devkit.yaci.xyz) | Local devnet for end-to-end tests | `devnet/` |
+| [React](https://react.dev), [React Router](https://reactrouter.com), [Vite](https://vite.dev) | Web app UI, routing and build | `frontend/package.json` |
+| [vite-plugin-node-polyfills](https://github.com/davidmyersdev/vite-plugin-node-polyfills), [vite-plugin-wasm](https://github.com/Menci/vite-plugin-wasm) | Running MeshJS in the browser | `frontend/package.json` |
+| [Hono](https://hono.dev) with `@hono/node-server` | HTTP API | `backend/package.json` |
+| Node.js `node:sqlite` | Backend storage | built into Node 22+ |
+| [dotenv](https://github.com/motdotla/dotenv) | Backend configuration | `backend/package.json` |
 
 New work for Vawltline: everything under `on-chain/lib/vawltline/`, the
 `vault`, `oracle`, `pool` and `tusd` validators in `on-chain/validators/`, the
 off-chain client in `off-chain/src/` (`vawltline.ts`, `scripts.ts`, `data.ts`,
 `math.ts`, `blueprint.ts`, the devnet end-to-end test
 `vawltline.integration.test.ts`, and the cardano-init `node.ts`/`cli.ts`
-adapted to it), and `spec/vault.md`. The cardano-init gift-card example has
+adapted to it), `backend/`, `frontend/`, and `spec/vault.md`. The web app's
+visual design was made for this project. The cardano-init gift-card example has
 been removed.

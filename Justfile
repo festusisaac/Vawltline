@@ -37,25 +37,55 @@ test-backend:
     @echo '{{BOLD + CYAN}}▶ backend · testing · Hono{{NORMAL}}'
     @just -f backend/Justfile test
 
+# --- Frontend (React + Vite) ---
+build-frontend:
+    @echo '{{BOLD + CYAN}}▶ frontend · building · React + Vite{{NORMAL}}'
+    @just -f frontend/Justfile build
+
+test-frontend:
+    @echo '{{BOLD + CYAN}}▶ frontend · testing · React + Vite{{NORMAL}}'
+    @just -f frontend/Justfile test
+
 # --- Devnet (Yaci DevKit) ---
 test-integration:
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
     @just -f devnet/Justfile test
 
 # --- Aggregate tasks ---
-build: build-on-chain build-off-chain build-backend
+build: build-on-chain build-off-chain build-backend build-frontend
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'
 
 # Build the blueprint first (consumers read ../blueprint/plutus.json), then run
 # each component's tests in role order. A fullstack `protocol` component is the
 # blueprint producer, so it builds and tests first.
-test: build-on-chain test-on-chain test-off-chain build-off-chain test-backend test-integration
+test: build-on-chain test-on-chain test-off-chain build-off-chain test-backend test-frontend test-integration
     @echo '{{BOLD + BLACK + BG_GREEN}}  ✓  All tests passed  {{NORMAL}}'
 
 clean:
     just -f on-chain/Justfile clean
     just -f off-chain/Justfile clean
     just -f backend/Justfile clean
+    just -f frontend/Justfile clean
     just -f devnet/Justfile clean
     rm -f blueprint/plutus.json
     @echo '{{BOLD + GREEN}}✓ Clean complete{{NORMAL}}'
+
+# --- Run the app ---
+# The web app against the network in .env (preprod): the API on :8787 and the
+# app on http://localhost:5173. Put a Blockfrost or Demeter preprod key in
+# backend/.env.local first (see backend/.env.example). Not part of build/test:
+# it runs until you stop it (Ctrl-C stops both).
+frontend: build-off-chain
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! grep -qsE '^(BLOCKFROST_PROJECT_ID|DEMETER_API_KEY)=.+' backend/.env.local && [ -z "${BLOCKFROST_PROJECT_ID:-}${DEMETER_API_KEY:-}" ] && ! grep -qsE '^INDEXER_URL=.+' .env; then
+        echo "No chain key: copy backend/.env.example to backend/.env.local and set BLOCKFROST_PROJECT_ID or DEMETER_API_KEY (preprod)."
+        exit 1
+    fi
+    just -f backend/Justfile _install
+    just -f frontend/Justfile _install
+    trap 'kill 0' EXIT INT TERM
+    (cd backend && npm run --silent start) &
+    (cd frontend && npm run --silent dev) &
+    wait
+

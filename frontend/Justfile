@@ -1,0 +1,20 @@
+# frontend — Vawltline web app (React + Vite + MeshJS). Reads the chain and the
+# deployment through the backend's /api (see backend/), and builds every
+# transaction in the browser for the user's CIP-30 wallet to sign.
+
+_install:
+    @if [ ! -d node_modules ] || [ package.json -nt node_modules ]; then npm install --no-fund --no-audit --loglevel=error; fi
+
+build: _install
+    @npm run --silent build
+
+test: _install
+    @npm run --silent test
+
+# Serve the app on http://localhost:5173, proxying /api to the backend
+# (VAWLTLINE_API, default http://127.0.0.1:8787).
+dev: _install
+    npm run dev
+
+clean:
+    @rm -rf node_modules dist
