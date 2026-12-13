@@ -1,7 +1,7 @@
 import { type BuiltTx, TxBuildError } from "@meshsdk/core";
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 
-import { chain, waitForTx } from "../lib/chain";
+import { chain, waitForTx, withTimeout } from "../lib/chain";
 import { ada, explorerTx, shortHash } from "../lib/format";
 import { useToast } from "./toast";
 
@@ -36,7 +36,7 @@ type Phase =
   | { step: "confirmed"; txHash: string }
   | { step: "rejected"; error: string; part?: string }
   | { step: "declined" }
-  | { step: "error"; message: string };
+  | { step: "error"; message: string; title?: string; hint?: string };
 
 type Run = (req: TxRequest) => void;
 const Ctx = createContext<Run>(() => {});
@@ -56,7 +56,11 @@ export function TxProvider({ children }: { children: ReactNode }) {
   const build = useCallback(async (r: TxRequest, run: number) => {
     setPhase({ step: "building" });
     try {
-      const tx = await r.build();
+      const tx = await withTimeout(
+        r.build(),
+        120_000,
+        "Building the transaction took over two minutes. Check your connection and that your wallet is unlocked, then try again.",
+      );
       if (alive.current === run) setPhase({ step: "review", tx });
     } catch (err) {
       if (alive.current !== run) return;
@@ -67,7 +71,18 @@ export function TxProvider({ children }: { children: ReactNode }) {
       } else if (isDecline(err)) {
         setPhase({ step: "declined" });
       } else {
-        setPhase({ step: "error", message: err instanceof Error ? err.message : String(err) });
+        const message = err instanceof Error ? err.message : String(err);
+        const short = /^(\d+) lovelace are missing/.exec(message);
+        setPhase(
+          short
+            ? {
+                step: "error",
+                message,
+                title: "Not enough ADA in your wallet",
+                hint: `You need about ${ada(BigInt(short[1]))} ADA more to cover the amount, the network fee and the change your wallet must keep. Lower the amount or add test ADA from the faucet.`,
+              }
+            : { step: "error", message },
+        );
       }
     }
   }, []);
@@ -228,8 +243,10 @@ function TxBody({ req, phase, close, confirm, retry }: { req: TxRequest; phase: 
       return (
         <div style={{ textAlign: "center" }}>
           <div className="status-icon red" aria-hidden="true">!</div>
-          <h2 id="tx-title">Something went wrong</h2>
-          <p className="muted" style={{ margin: "8px 0" }}>Your funds are safe. Check your connection and retry.</p>
+          <h2 id="tx-title">{phase.title ?? "Something went wrong"}</h2>
+          <p className="muted" style={{ margin: "8px 0" }}>
+            {phase.hint ?? "Nothing was signed or sent, so your funds are safe. The details are below."}
+          </p>
           <div className="code-box" style={{ textAlign: "left", margin: "12px 0 20px" }}>{phase.message}</div>
           <div className="row tight">
             <button type="button" className="btn secondary grow" onClick={close}>Close</button>

@@ -1,6 +1,6 @@
 import { deserializeAddress } from "@meshsdk/core";
 import { Address } from "@meshsdk/core-cst";
-import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 
 import { api, type Me, session } from "./api";
 
@@ -29,6 +29,20 @@ export type WalletInfo = { id: string; name: string; icon: string };
 
 const KNOWN = ["lace", "eternl", "nami", "typhoncip30", "yoroi", "gerowallet", "flint", "vespr", "begin"];
 const LAST = "vawltline.wallet";
+
+/**
+ * A fresh API for the wallet in use. The site is already authorised, so this
+ * opens no popup; if the wallet can't be re-enabled, `fallback` is used.
+ */
+export async function freshWalletApi(fallback: Cip30Api): Promise<Cip30Api> {
+  const id = localStorage.getItem(LAST);
+  const injected = id ? injectedWallets()[id] : undefined;
+  if (!injected) return fallback;
+  return Promise.race([
+    injected.enable().catch(() => fallback),
+    new Promise<Cip30Api>((r) => setTimeout(() => r(fallback), 20_000)),
+  ]);
+}
 
 export function installedWallets(): WalletInfo[] {
   const c = injectedWallets();
@@ -146,18 +160,36 @@ export function WalletProvider({ children, expectedNetworkId = 0 }: { children: 
 
   // Wallet extensions inject themselves shortly after load.
   useEffect(() => {
-    const scan = () => setWallets(installedWallets());
+    // Some (e.g. Lace) take a few seconds, and one may be installed while the page is open,
+    // so keep looking: fast at first, then once a second.
+    const scan = () =>
+      setWallets((prev) => {
+        const now = installedWallets();
+        return now.length === prev.length && now.every((w, i) => w.id === prev[i]?.id) ? prev : now;
+      });
     scan();
-    const t = setTimeout(scan, 800);
+    const fast = setTimeout(scan, 300);
+    const poll = setInterval(scan, 1000);
+    window.addEventListener("focus", scan);
+    return () => {
+      clearTimeout(fast);
+      clearInterval(poll);
+      window.removeEventListener("focus", scan);
+    };
+  }, []);
+
+  // Reconnect the wallet used last time once it has injected itself (it may appear
+  // seconds after load). Only if the site is still authorised, so no popup appears.
+  const restoring = useRef(false);
+  useEffect(() => {
     const last = localStorage.getItem(LAST);
-    if (last) {
-      void injectedWallets()[last]
-        ?.isEnabled()
-        .then((on) => (on ? connect(last) : undefined))
-        .catch(() => {});
-    }
-    return () => clearTimeout(t);
-  }, [connect]);
+    if (restoring.current || walletId || !last || !wallets.some((w) => w.id === last)) return;
+    restoring.current = true;
+    void injectedWallets()[last]
+      ?.isEnabled()
+      .then((on) => (on ? connect(last) : undefined))
+      .catch(() => {});
+  }, [wallets, walletId, connect]);
 
   const value = useMemo<WalletState>(
     () => ({

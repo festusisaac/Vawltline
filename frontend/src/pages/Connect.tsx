@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 
 import { Brand } from "../components/ui";
@@ -30,6 +30,13 @@ export function ConnectPage() {
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
   const step = w.address && !w.wrongNetwork ? 2 : 1;
+
+  // Already onboarded (wallet back and signed in): skip straight into the app.
+  useEffect(() => {
+    if (!busy && step === 2 && w.signedIn && w.me) {
+      navigate("/vaults", { replace: true });
+    }
+  }, [busy, step, w.signedIn, w.me, navigate]);
 
   const choose = async (role: "funder" | "trader") => {
     setBusy(true);

@@ -6,7 +6,7 @@ import { useToast } from "../components/toast";
 import { useTx } from "../components/tx";
 import { Chip, EquityBar, ErrorState, Loading, useAsync } from "../components/ui";
 import { api, ApiError, type IndexedVault, type OracleState, type Profile, type VaultEvent } from "../lib/api";
-import { chain } from "../lib/chain";
+import { chain, withTimeout } from "../lib/chain";
 import { ada, ago, date, explorerTx, initials, shortAddr, shortDate, tusd, until, vaultId } from "../lib/format";
 import {
   CLOSED_LABEL,
@@ -19,14 +19,43 @@ import {
   vaultHistory,
   type LiveVault,
 } from "../lib/vaults";
-import { useWallet, type Cip30Api } from "../lib/wallet";
+import { freshWalletApi, useWallet, type Cip30Api } from "../lib/wallet";
 
 // One vault: the trader's dashboard, the funder's view, or (once closed) the
 // settlement summary. Every number comes from the chain with the same maths
 // the validator uses; the indexed history adds the activity list.
 
 type Payer = Parameters<VawltlineClient["trade"]>[0];
-export const asPayer = (w: Cip30Api) => w as unknown as Payer;
+/**
+ * The connected wallet as a transaction payer. Each wallet call is time-limited:
+ * a locked or busy wallet extension can leave a call unanswered forever, which
+ * would otherwise freeze the "building" step with no message.
+ */
+export const asPayer = (w: Cip30Api) => {
+  // Reconnect once per transaction: an extension's background worker can sleep,
+  // leaving the API object from page load unanswered (Lace does this).
+  let live: Promise<Cip30Api> | null = null;
+  const current = () => (live ??= freshWalletApi(w));
+  return new Proxy(w, {
+    get(target, prop, receiver) {
+      const v = Reflect.get(target, prop, receiver);
+      if (typeof v !== "function") return v;
+      const call = async (...args: unknown[]) => {
+        const a = (await current()) as unknown as Record<PropertyKey, (...x: unknown[]) => unknown>;
+        return a[prop].apply(a, args);
+      };
+      // Signing waits on the person (password, review), so it gets no limit.
+      if (prop === "signTx" || prop === "signData") return call;
+      return (...args: unknown[]) =>
+        withTimeout(
+          call(...args),
+          30_000,
+          `Your wallet didn't answer (${String(prop)}). Open the wallet extension, make sure it's unlocked and on Preprod, then try again.`,
+        );
+    },
+  }) as unknown as Payer;
+};
+
 
 type Loaded =
   | {
